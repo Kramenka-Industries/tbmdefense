@@ -13,6 +13,26 @@ internal static class DefenseChecks
         check(DefenseAssignment.Choose(one, null, null, 0, 2) == 10, "no previous shot or stall");
         check(DefenseAssignment.Choose(two, new HashSet<uint> { 10 }, null, 1, 2) == 20, "no previous stall");
 
+        var shared = new List<SiteCandidate> { new(90, 8, 2), new(20, 5, 3), new(90, 3, 6) };
+        DefenseAssignment.RankBatteries(shared, new());
+        check(shared.Count == 2 && shared[0].SiteId == 90 && shared[0].ImpactDistance == 3,
+            "a shared controller ranks once at its nearest ready launcher");
+        var battery = new EngagementPlan();
+        battery.Decide(shared, 0, 2);
+        check(!battery.Holds(90) && battery.Holds(20), "shared battery receives one turn");
+        battery.BeginPass();
+        battery.CountShot(90);
+        battery.Decide(shared, 1, 2);
+        check(battery.Assigned == 20, "shot from a shared battery advances to another controller");
+
+        var three = new List<SiteCandidate>(two) { new(30, 3, 3) };
+        var rotation = new EngagementPlan();
+        rotation.Decide(three, 0, 2);
+        check(rotation.Decide(three, 5, 2) == 10 && rotation.Assigned == 20, "first timeout advances");
+        check(rotation.Decide(three, 10, 2) == 20 && rotation.Assigned == 30, "try third site before retrying first");
+        check(rotation.Decide(three, 15, 2) == 30 && rotation.Assigned == 10, "oldest timeout retries first");
+        check(rotation.Decide(three, 20, 2) == 10 && rotation.Assigned == 20, "retry rotation remains fair");
+
         var plan = new EngagementPlan();
         plan.Decide(new(), 0, 2);
         check(!plan.Holds(10), "no track leaves scoring alone");
@@ -60,6 +80,8 @@ internal static class DefenseChecks
         Binding(HookTargets.AnalyzeTarget(), typeof(DefenseInjection), nameof(DefenseInjection.AfterAnalyzeTarget));
         Binding(HookTargets.ChooseTarget(), typeof(DefenseInjection), nameof(DefenseInjection.BeforeChooseTarget));
         Binding(HookTargets.FireControlTargetCtor(), typeof(DefenseInjection), nameof(DefenseInjection.AfterFireControlTarget));
+        check(HookTargets.TurretController.FieldType == typeof(FireControl), "turret controller type");
+        check(HookTargets.RegisteredTurrets.FieldType == typeof(List<Turret>), "registered turret list type");
         check(HookTargets.ShotsRequired.FieldType == typeof(float), "salvo count is a float");
         check(HookTargets.SubscribedWeaponStations.FieldType == typeof(List<WeaponStation>), "station list type");
         check(HookTargets.CurrentMissiles.FieldType == typeof(List<Missile>), "missile list type");

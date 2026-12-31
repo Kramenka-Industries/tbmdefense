@@ -31,6 +31,8 @@ internal static class HookTargets
     /// <summary>Returns the private fields the mod reads, or null when the game moved them.</summary>
     internal static IEnumerable<(string Name, FieldInfo Field)> ResolveFields()
     {
+        yield return ("Turret.fireControl", TurretController);
+        yield return ("FireControl.turrets", RegisteredTurrets);
         yield return ("Turret.potentialTargets", PotentialTargets);
         yield return ("Turret.targetAcquisitionMode", TargetAcquisitionMode);
         yield return ("FireControl.currentMissiles", CurrentMissiles);
@@ -52,6 +54,9 @@ internal static class HookTargets
 
     /// <summary>Returns FireControl.TargetHasInboundMissiles(Unit), the Phase 2 prefix target.</summary>
     internal static MethodInfo TargetHasInboundMissiles() => Find(typeof(FireControl), "TargetHasInboundMissiles", AnyInstance, typeof(Unit));
+
+    internal static readonly FieldInfo TurretController = FindField(typeof(Turret), "fireControl");
+    internal static readonly FieldInfo RegisteredTurrets = FindField(typeof(FireControl), "turrets");
 
     /// <summary>Returns Turret.potentialTargets, the list ChooseTarget clears every assessment interval.</summary>
     internal static readonly FieldInfo PotentialTargets = FindField(typeof(Turret), "potentialTargets");

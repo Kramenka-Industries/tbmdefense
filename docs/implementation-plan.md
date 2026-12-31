@@ -122,10 +122,13 @@ defended asset's position, or the TBM's predicted impact from its velocity and
   keeps a single-site scenario double-tapping.
 - A site gets five simulation seconds to launch. Changing the assignment or the
   number of in-flight interceptors restarts the timer. A timeout takes that site
-  out of consideration for five simulation seconds. With no candidates, scoring
+  out of consideration for at least five simulation seconds. Try all other sites
+  before retrying the oldest timeout. With no candidates, scoring
   continues without a hold. Once the budget is spent, all qualifying sites hold.
-- A controller may score on behalf of a launcher. The hold follows the station
-  owner, falling back to the analyzer when the owner is unavailable.
+- Launchers registered to the same radar controller share one assignment and
+  shot history. Their nearest ready launcher determines the rank. The game
+  distributes the target among registered turrets. Other holds follow the
+  station owner, falling back to the analyzer when the owner is unavailable.
 - Injection is three optional patches: `CombatAI.AnalyzeTarget` postfix zeroes the
   opportunity for a TBM launcher the coordinator did not name, `Turret.ChooseTarget`
   prefix re-adds the eligible TBM to `potentialTargets` when the faction track is

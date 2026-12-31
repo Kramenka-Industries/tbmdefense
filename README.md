@@ -37,7 +37,10 @@ scoring refuses an incoming TBM; set `DryRun = false` to enable redundancy and o
 - with `DryRun = false` on the server, the Phase 3 ordered response assigns each TBM
   to the nearest ready launcher with a fresh track and a positive game score.
   After a launch, another available site gets priority. A lone launcher can fire again.
-  A site that fails to launch for five simulation seconds sits out the next five.
+  Launchers registered to one radar controller count as one site. The nearest
+  ready launcher determines its rank and the game selects the firing turret.
+  A site that fails to launch for five simulation seconds sits out at least five more.
+  Untried sites get priority over retries, then the oldest timeout goes first.
   Without a candidate, the coordinator leaves scoring alone. A spent budget holds
   all qualifying sites. Look for `assign tbm`, `rank=<n>*` and `why=coordinator`.
   Dry runs use the game's unmodified scores, so predictions can differ from live play.

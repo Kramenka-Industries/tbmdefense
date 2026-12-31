@@ -25,6 +25,20 @@ internal static class DefenseAssignment
     /// <summary>Sorts candidates by distance to the impact point, then to the TBM, then by site id.</summary>
     internal static void Rank(List<SiteCandidate> candidates) => candidates.Sort(Compare);
 
+    /// <summary>Keep the closest viable launcher as the distance for each shared battery.</summary>
+    internal static void RankBatteries(List<SiteCandidate> candidates, HashSet<uint> seen)
+    {
+        Rank(candidates);
+        seen.Clear();
+        int count = 0;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var candidate = candidates[i];
+            if (seen.Add(candidate.SiteId)) candidates[count++] = candidate;
+        }
+        candidates.RemoveRange(count, candidates.Count - count);
+    }
+
     /// <summary>Orders two candidates: nearest the impact point first, stable on ties.</summary>
     internal static int Compare(SiteCandidate a, SiteCandidate b)
     {
@@ -96,16 +110,7 @@ internal sealed class EngagementPlan
     internal uint? Decide(List<SiteCandidate> candidates, float now, int budget)
     {
         Ranked.Clear();
-        foreach (var candidate in candidates)
-        {
-            uint site = candidate.SiteId;
-            Ranked.Add(site);
-            if (retryAt.TryGetValue(site, out float retry) && now >= retry)
-            {
-                stalled.Remove(site);
-                retryAt.Remove(site);
-            }
-        }
+        foreach (var candidate in candidates) Ranked.Add(candidate.SiteId);
 
         Spent = Committed >= budget;
         uint? next = DefenseAssignment.Choose(candidates, used, stalled, Committed, budget);
@@ -116,6 +121,23 @@ internal sealed class EngagementPlan
             stalled.Add(next.Value);
             retryAt[next.Value] = now + StallSeconds;
             next = DefenseAssignment.Choose(candidates, used, stalled, Committed, budget);
+        }
+        // Releasing every expired cooldown before selection would starve the third site.
+        // Exhaust untried candidates first, then admit only the oldest eligible retry.
+        if (!Spent && next == null)
+        {
+            float oldest = float.PositiveInfinity;
+            foreach (uint site in Ranked)
+            {
+                if (!retryAt.TryGetValue(site, out float retry) || retry > now || retry >= oldest) continue;
+                next = site;
+                oldest = retry;
+            }
+            if (next.HasValue)
+            {
+                stalled.Remove(next.Value);
+                retryAt.Remove(next.Value);
+            }
         }
         if (next != Assigned || previousCount != Committed) since = now;
         Assigned = next;
