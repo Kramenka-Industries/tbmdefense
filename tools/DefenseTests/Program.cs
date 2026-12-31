@@ -54,11 +54,12 @@ Check(BlastModel.ArmorFactor(heavy, 1e6f) == 0f, "armour above the blast power s
 // A control tower 60 m from a 500 kg Piledriver: 100 hit points, blastArmor 5.
 var near = new BlastPart(distance: 10f, blastArmor: 5f, blastTolerance: 1f, hitPoints: 100f, footprint: 100f);
 var mid = new BlastPart(distance: 100f, blastArmor: 5f, blastTolerance: 1f, hitPoints: 100f, footprint: 100f);
-var edge = new BlastPart(distance: BlastModel.FragmentRange(heavy) + 1f, blastArmor: 5f, blastTolerance: 1f, hitPoints: 100f, footprint: 100f);
+var edge = new BlastPart(distance: BlastModel.FragmentRange(heavy) + 1f, blastArmor: 0f, blastTolerance: 1f, hitPoints: 100f, footprint: 100f);
 Check(BlastModel.Lethality(heavy, near) == 1f, "a direct hit destroys the tower");
 Check(BlastModel.Lethality(heavy, mid) > 0f && BlastModel.Lethality(heavy, mid) < 1f, "100 m damages but does not destroy");
 Check(BlastModel.Lethality(heavy, near) > BlastModel.Lethality(heavy, mid), "lethality falls with distance");
 Check(BlastModel.Lethality(heavy, edge) == 0f, "nothing dies outside the fragment range");
+Check(BlastModel.Overpressure(0f, 0f) == 0f && BlastModel.Lethality(0f, near) == 0f, "zero yield has no effect");
 
 // Expected loss counts a unit once, at its most exposed critical part, and skips partless units.
 var units = new[]
@@ -278,6 +279,8 @@ zeroWhy.Block = OpportunityBlock.ValueVeto;
 var whyText = DefenseDiagnosis.Describe("site", in zeroWhy);
 Check(whyText.Contains("why=value-veto"), "a no-opportunity line names its reason: " + whyText);
 Check(whyText.Contains("mode=datalink"), "the site line reports the turret acquisition mode: " + whyText);
+zeroWhy.Block = OpportunityBlock.Coordinator;
+Check(DefenseDiagnosis.Describe("site", zeroWhy).Contains("why=coordinator"), "held scores name the coordinator");
 
 var noWhy = Passing();
 Check(!DefenseDiagnosis.Describe("site", in noWhy).Contains("why="), "a non-zero gate prints no reason");
@@ -351,4 +354,7 @@ Check(DefenseAssignment.Choose(ranked, none, new HashSet<uint> { 10, 20, 30 }, c
 Check(DefenseAssignment.Choose(Array.Empty<SiteCandidate>(), none, noStall, committed: 0, budget: 2) == null,
     "no reachable site means no assignment");
 
+DefenseChecks.CheckEngagements(Check);
+DefenseChecks.CheckHooks(Check);
+DefenseChecks.CheckLogging(Check);
 Console.WriteLine("DefenseTests passed");

@@ -13,7 +13,16 @@ namespace TbmDefense;
 /// </remarks>
 internal static class DefenseInjection
 {
-    private static bool warned;
+    [ThreadStatic] private static bool probing;
+
+    // The previous assignment must not veto other candidates during reassessment.
+    internal static float ScoreWithoutHold(WeaponStation station, Unit site, TrackingInfo track, out bool waiting)
+    {
+        bool previous = probing;
+        probing = true;
+        try { return CombatAI.AnalyzeTarget(station, site, track, out waiting, 0f, -1f, 1f).opportunity; }
+        finally { probing = previous; }
+    }
 
     /// <summary>
     /// Postfix on CombatAI.AnalyzeTarget: zero the opportunity for a TBM launcher that the
@@ -21,22 +30,21 @@ internal static class DefenseInjection
     /// </summary>
     internal static void AfterAnalyzeTarget(WeaponStation weaponStation, Unit analyzer, TrackingInfo trackingInfo, ref OpportunityThreat __result)
     {
-        if (!TbmDefensePlugin.Phase2Active) return;
+        if (probing || __result.opportunity <= 0f || !TbmDefensePlugin.DefenseActive) return;
         try
         {
             if (analyzer == null || analyzer is Aircraft) return;
             if (!IsLauncherStation(weaponStation)) return;
             if (trackingInfo == null || !trackingInfo.TryGetUnit(out var target)) return;
-            if (!DefenseRedundancy.IsIncomingTbm(target)) return;
-            if (!DefenseCoordinator.TryGetEligible(target.persistentID.Id, out uint eligible)) return;
-            if (eligible == analyzer.persistentID.Id) return;
+            var site = weaponStation.OwnerUnit != null ? weaponStation.OwnerUnit : analyzer;
+            if (target is not Missile || !DefenseCoordinator.Holds(target.persistentID.Id, site.persistentID.Id)) return;
             // Not this site's turn: no opportunity, so turrets and fire control look elsewhere.
             __result = new OpportunityThreat(0f, __result.threat);
-            DefenseLog.Trace?.Invoke($"hold {analyzer.persistentID} on {target.persistentID}, eligible is #{eligible}");
+            DefenseLog.Trace?.Invoke($"hold {site.persistentID} on {target.persistentID}");
         }
         catch (Exception error)
         {
-            Warn(error);
+            DefenseLog.WarnOnce(error);
         }
     }
 
@@ -46,7 +54,7 @@ internal static class DefenseInjection
     /// </summary>
     internal static void BeforeChooseTarget(Turret __instance)
     {
-        if (!TbmDefensePlugin.Phase2Active) return;
+        if (!TbmDefensePlugin.DefenseActive) return;
         try
         {
             var unit = __instance.GetAttachedUnit();
@@ -56,7 +64,7 @@ internal static class DefenseInjection
             if (hq?.trackingDatabase == null) return;
             var threats = DefenseCoordinator.EligibleThreatsFor(unit.persistentID.Id);
             if (threats.Count == 0) return;
-            var potential = HookTargets.PotentialTargets()?.GetValue(__instance) as List<Unit>;
+            var potential = HookTargets.PotentialTargets?.GetValue(__instance) as List<Unit>;
             if (potential == null) return;
             foreach (uint threatId in threats)
             {
@@ -69,7 +77,7 @@ internal static class DefenseInjection
         }
         catch (Exception error)
         {
-            Warn(error);
+            DefenseLog.WarnOnce(error);
         }
     }
 
@@ -77,31 +85,24 @@ internal static class DefenseInjection
     /// Postfix on FireControlTarget's constructor: one round per site per salvo against a TBM,
     /// so a battery's salvo cannot spend the whole redundancy budget by itself.
     /// </summary>
-    internal static void AfterFireControlTarget(object __instance, TrackingInfo trackingInfo)
+    internal static void AfterFireControlTarget(object __instance, TrackingInfo trackingInfo, WeaponStation weaponStation)
     {
-        if (!TbmDefensePlugin.Phase2Active || __instance == null || trackingInfo == null) return;
+        if (!TbmDefensePlugin.DefenseActive || __instance == null || trackingInfo == null) return;
         try
         {
-            if (!trackingInfo.TryGetUnit(out var target) || !DefenseRedundancy.IsIncomingTbm(target)) return;
-            var field = HookTargets.ShotsRequired();
+            if (!IsLauncherStation(weaponStation) || !trackingInfo.TryGetUnit(out var target) || !DefenseRedundancy.IsIncomingTbm(target)) return;
+            var field = HookTargets.ShotsRequired;
             if (field == null) return;
             if (field.GetValue(__instance) is not float required || required <= 1f) return;
             field.SetValue(__instance, 1f);
         }
         catch (Exception error)
         {
-            Warn(error);
+            DefenseLog.WarnOnce(error);
         }
     }
 
-    private static bool IsLauncherStation(WeaponStation station) =>
-        station?.WeaponInfo != null &&
+    internal static bool IsLauncherStation(WeaponStation station) =>
+        station != null && station.OwnerUnit is not Aircraft &&
         DefenseCatalogue.IsTbmLauncher(station.WeaponInfo, TbmDefensePlugin.LauncherMinRange);
-
-    private static void Warn(Exception error)
-    {
-        if (warned) return;
-        warned = true;
-        DefenseLog.Warning?.Invoke("Injection patch failed, falling back to vanilla: " + error.Message);
-    }
 }

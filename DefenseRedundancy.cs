@@ -14,19 +14,23 @@ namespace TbmDefense;
 /// </remarks>
 internal static class DefenseRedundancy
 {
-    private static bool warned;
+    // A missile's guidance component is fixed for its lifetime. Weak keys allow destroyed units to leave the cache.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Missile, object> guidance = new();
+    private static readonly object ballistic = new();
+    private static readonly object other = new();
 
     /// <summary>Returns whether a unit is an incoming ballistic missile.</summary>
     internal static bool IsIncomingTbm(Unit unit) =>
-        unit is Missile missile && missile.GetComponent<BallisticMissileGuidance>() != null;
+        unit is Missile missile && guidance.GetValue(missile, static m =>
+            m.GetComponent<BallisticMissileGuidance>() != null ? ballistic : other) == ballistic;
 
     /// <summary>Postfix: raise the attacks needed for a TBM to the redundancy budget, never below vanilla.</summary>
-    internal static void CalcAttacksNeeded(Unit target, ref float __result)
+    internal static void CalcAttacksNeeded(WeaponInfo __instance, Unit target, ref float __result)
     {
-        if (!TbmDefensePlugin.Phase2Active) return;
+        if (target is not Missile || !TbmDefensePlugin.DefenseActive) return;
         try
         {
-            if (!IsIncomingTbm(target)) return;
+            if (!DefenseCatalogue.IsTbmLauncher(__instance, TbmDefensePlugin.LauncherMinRange) || !IsIncomingTbm(target)) return;
             float vanilla = __result;
             __result = DefensePolicy.AttacksNeededForTbm(vanilla,
                 TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat);
@@ -35,7 +39,7 @@ internal static class DefenseRedundancy
         }
         catch (Exception error)
         {
-            Warn(error);
+            DefenseLog.WarnOnce(error);
         }
     }
 
@@ -46,27 +50,24 @@ internal static class DefenseRedundancy
     /// </summary>
     internal static bool TargetHasInboundMissiles(FireControl __instance, Unit target, ref bool __result)
     {
-        if (!TbmDefensePlugin.Phase2Active || __instance == null) return true;
+        if (target is not Missile || !TbmDefensePlugin.DefenseActive || __instance == null) return true;
         try
         {
             if (!IsIncomingTbm(target)) return true;
-            var stations = HookTargets.SubscribedWeaponStations()?.GetValue(__instance) as List<WeaponStation>;
-            var info = stations != null && stations.Count > 0 ? stations[0]?.WeaponInfo : null;
-            if (info == null) return true;
-            float needed = info.CalcAttacksNeeded(target);
+            var stations = HookTargets.SubscribedWeaponStations?.GetValue(__instance) as List<WeaponStation>;
+            // HQTargetAssessment scores the whole salvo with its first station.
+            if (stations == null || stations.Count == 0 || !DefenseInjection.IsLauncherStation(stations[0])) return true;
+            if (HookTargets.CurrentMissiles?.GetValue(__instance) is not List<Missile> missiles ||
+                HookTargets.AttachedUnit?.GetValue(__instance) is not Unit attached || attached == null) return true;
 
+            float needed = stations[0].WeaponInfo.CalcAttacksNeeded(target);
             int own = 0;
-            var missiles = HookTargets.CurrentMissiles()?.GetValue(__instance) as List<Missile>;
-            if (missiles != null)
+            foreach (var missile in missiles)
             {
-                foreach (var missile in missiles)
-                {
-                    if (missile != null && missile.targetID == target.persistentID) own++;
-                }
+                if (missile != null && missile.targetID == target.persistentID) own++;
             }
             TrackingInfo track = null;
-            var attached = HookTargets.AttachedUnit()?.GetValue(__instance) as Unit;
-            var hq = attached != null ? attached.NetworkHQ : null;
+            var hq = attached.NetworkHQ;
             if (hq != null && hq.trackingDatabase != null) hq.trackingDatabase.TryGetValue(target.persistentID, out track);
             int committed = track == null
                 ? DefensePolicy.Committed(0, 0, own)
@@ -80,15 +81,8 @@ internal static class DefenseRedundancy
         }
         catch (Exception error)
         {
-            Warn(error);
+            DefenseLog.WarnOnce(error);
             return true;
         }
-    }
-
-    private static void Warn(Exception error)
-    {
-        if (warned) return;
-        warned = true;
-        DefenseLog.Warning?.Invoke("Redundancy patch failed, falling back to vanilla: " + error.Message);
     }
 }

@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using Mono.Cecil;
 
-namespace Ki.Simcity.Tools
+namespace TbmDefense.Tools
 {
     /// <summary>Reads type metadata and method IL from a managed game assembly.</summary>
     internal static class Program

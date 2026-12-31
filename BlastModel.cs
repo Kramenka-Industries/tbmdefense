@@ -49,6 +49,7 @@ internal static class BlastModel
     /// <summary>Returns overpressure at a distance, before armour, per DamageEffects.FragTrace.</summary>
     internal static float Overpressure(float yield, float distance)
     {
+        if (yield <= 0f) return 0f;
         float ratio = distance / Mathf.Max(Power(yield), 0.0001f);
         // FragTrace clamps the ratio at 1, so everything inside the blast power takes full pressure.
         ratio = Mathf.Max(ratio, 1f);
@@ -67,6 +68,7 @@ internal static class BlastModel
     internal static float Lethality(float yield, in BlastPart part)
     {
         float power = Power(yield);
+        if (yield <= 0f || part.Distance > power * FragmentRangeFactor) return 0f;
         float armorFactor = ArmorFactor(yield, part.BlastArmor);
         // FragTrace scales damage by how much of the part the blast can see: max(distance^2, power^2) / size^2.
         float footprint = Mathf.Max(part.Footprint, 0.01f);

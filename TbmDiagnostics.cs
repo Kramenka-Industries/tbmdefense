@@ -19,11 +19,11 @@ internal static class TbmDiagnostics
     // Maximum lines per tick; a suppressed transition is retried on the next tick.
     private const int LinesPerTick = 80;
 
-    private static readonly List<Unit> sites = new();
-    private static readonly List<Missile> threats = new();
+    private static List<Unit> Sites => DefenseCoordinator.Sites;
+    private static List<Missile> Threats => DefenseCoordinator.Threats;
     // Last emitted state per (threat, site, station) and per threat, so steady state logs nothing.
-    private static readonly Dictionary<(uint Threat, uint Site, byte Station), string> siteStates = new();
-    private static readonly Dictionary<uint, string> threatStates = new();
+    private static readonly Dictionary<(uint Threat, uint Site, byte Station), GateSignature> siteStates = new();
+    private static readonly Dictionary<uint, (uint Target, double Yield)> threatStates = new();
     private static readonly HashSet<uint> activeThreats = new();
     private static readonly HashSet<uint> activeSites = new();
     private static readonly List<uint> staleThreats = new();
@@ -31,7 +31,6 @@ internal static class TbmDiagnostics
     private static readonly Dictionary<(int Turret, uint Threat), float> potentialSeen = new();
     private static readonly List<(int Turret, uint Threat)> stalePotential = new();
     private static float nextPass;
-    private static float lastLevelTime;
     private static float launcherMinRange;
     private static int lineBudget;
     private static bool announced;
@@ -43,8 +42,6 @@ internal static class TbmDiagnostics
     /// <summary>Clears cached observations when the plugin unloads or a new level starts.</summary>
     internal static void Reset()
     {
-        sites.Clear();
-        threats.Clear();
         siteStates.Clear();
         threatStates.Clear();
         activeThreats.Clear();
@@ -54,7 +51,6 @@ internal static class TbmDiagnostics
         potentialSeen.Clear();
         stalePotential.Clear();
         nextPass = 0f;
-        lastLevelTime = 0f;
         launcherMinRange = 0f;
         lineBudget = 0;
         announced = false;
@@ -67,25 +63,16 @@ internal static class TbmDiagnostics
     /// <summary>Collects and logs the Phase 1 gate diagnosis on the server at most once per second.</summary>
     internal static void Tick(float now, bool dryRun, float minimumRange)
     {
-        if (Time.timeScale <= 0f) return;
-        if (now < nextPass) return;
+        if (now < nextPass || DefenseLog.Info == null) return;
         nextPass = now + IntervalSeconds;
-        if (!IsServerActive()) return;
-        if (DefenseLog.Info == null) return;
         EnsureReflection();
         launcherMinRange = minimumRange;
-
-        float levelNow = Time.timeSinceLevelLoad;
-        if (levelNow + 0.01f < lastLevelTime) ResetState();
-        lastLevelTime = levelNow;
-        PrunePotentialSeen(levelNow);
-
-        Collect(minimumRange);
+        PrunePotentialSeen(now);
         activeThreats.Clear();
         activeSites.Clear();
-        foreach (var threat in threats) activeThreats.Add(threat.persistentID.Id);
-        foreach (var site in sites) activeSites.Add(site.persistentID.Id);
-        if (threats.Count == 0)
+        foreach (var threat in Threats) activeThreats.Add(threat.persistentID.Id);
+        foreach (var site in Sites) activeSites.Add(site.persistentID.Id);
+        if (Threats.Count == 0)
         {
             PruneStates();
             return;
@@ -96,26 +83,17 @@ internal static class TbmDiagnostics
             DefenseLog.Info?.Invoke($"Phase 1 diagnosis active (dryRun={dryRun})");
         }
         lineBudget = LinesPerTick;
-        foreach (var threat in threats) Report(threat, levelNow);
+        foreach (var threat in Threats) Report(threat, now);
         PruneStates();
     }
-
-    private static void ResetState()
-    {
-        siteStates.Clear();
-        threatStates.Clear();
-        potentialSeen.Clear();
-    }
-
-    private static bool IsServerActive() => TbmDefensePlugin.ServerActive();
 
     /// <summary>Resolves the private turret members once and degrades to partial output if they moved.</summary>
     private static void EnsureReflection()
     {
         if (reflectionChecked) return;
         reflectionChecked = true;
-        potentialTargetsField = HookTargets.PotentialTargets();
-        acquisitionModeField = HookTargets.TargetAcquisitionMode();
+        potentialTargetsField = HookTargets.PotentialTargets;
+        acquisitionModeField = HookTargets.TargetAcquisitionMode;
         if (potentialTargetsField != null && acquisitionModeField != null) return;
         if (reflectionWarned) return;
         reflectionWarned = true;
@@ -123,37 +101,6 @@ internal static class TbmDiagnostics
         if (potentialTargetsField == null) missing.Add("Turret.potentialTargets");
         if (acquisitionModeField == null) missing.Add("Turret.targetAcquisitionMode");
         DefenseLog.Warning?.Invoke("Diagnosis fields missing, potentialTargets gate unavailable: " + string.Join(", ", missing));
-    }
-
-    /// <summary>Rebuilds the active TBM missiles and the launcher sites that can reach a re-entering TBM.</summary>
-    private static void Collect(float launcherMinRange)
-    {
-        threats.Clear();
-        sites.Clear();
-        foreach (var unit in UnitRegistry.allUnits)
-        {
-            if (unit == null || unit.disabled) continue;
-            if (unit is Missile missile)
-            {
-                if (missile.IsServer && missile.GetComponent<BallisticMissileGuidance>() != null) threats.Add(missile);
-                continue;
-            }
-            // Aircraft hardpoints are not TBM defence sites; only ground vehicles, ships and buildings are.
-            if (unit is Aircraft || !unit.IsServer || unit.NetworkHQ == null) continue;
-            if (HasTbmLauncher(unit, launcherMinRange)) sites.Add(unit);
-        }
-        sites.Sort((left, right) => left.persistentID.Id.CompareTo(right.persistentID.Id));
-        threats.Sort((left, right) => left.persistentID.Id.CompareTo(right.persistentID.Id));
-    }
-
-    private static bool HasTbmLauncher(Unit unit, float launcherMinRange)
-    {
-        if (unit.weaponStations == null) return false;
-        foreach (var station in unit.weaponStations)
-        {
-            if (DefenseCatalogue.IsTbmLauncher(station?.WeaponInfo, launcherMinRange)) return true;
-        }
-        return false;
     }
 
     private static void PrunePotentialSeen(float levelNow)
@@ -189,20 +136,20 @@ internal static class TbmDiagnostics
     {
         uint threatId = threat.persistentID.Id;
         threat.targetID.TryGetUnit(out var victim);
-        var lossTarget = victim == null ? "none" : Label(victim);
         float yield = threat.GetYield();
         // The header state ignores position and speed, which change every tick.
-        var header = $"{lossTarget}|{yield:F0}";
+        var header = (victim == null ? 0u : victim.persistentID.Id, Math.Round(yield));
         if (!threatStates.TryGetValue(threatId, out var previous) || previous != header)
         {
             if (!TryClaimLine()) return;
             threatStates[threatId] = header;
+            var lossTarget = victim == null ? "none" : DefenseCoordinator.Label(victim);
             var distance = victim == null ? -1f : FastMath.Distance(threat.GlobalPosition(), victim.GlobalPosition());
-            DefenseLog.Info?.Invoke($"tbm {Label(threat)} target={lossTarget} yield={yield:F0} " +
+            DefenseLog.Info?.Invoke($"tbm {DefenseCoordinator.Label(threat)} target={lossTarget} yield={yield:F0} " +
                 $"alt={threat.radarAlt:F0} speed={threat.speed:F0} distance={distance:F0}");
         }
         if (threat.NetworkHQ == null) return;
-        foreach (var site in sites) ReportSite(site, threat, levelNow);
+        foreach (var site in Sites) ReportSite(site, threat, levelNow);
     }
 
     private static void ReportSite(Unit site, Missile threat, float levelNow)
@@ -227,8 +174,8 @@ internal static class TbmDiagnostics
             if (!TryClaimLine()) continue;
             siteStates[key] = signature;
 
-            var label = $"{Label(site)} station={station.Number}({info.weaponName}) ammo={station.Ammo}/{station.FullAmmo} " +
-                $"reload={station.Reloading} range={range:F0} dist={threatDistance:F0} tbm={Label(threat)}";
+            var label = $"{DefenseCoordinator.Label(site)} station={station.Number}({info.weaponName}) ammo={station.Ammo}/{station.FullAmmo} " +
+                $"reload={station.Reloading} range={range:F0} dist={threatDistance:F0} tbm={DefenseCoordinator.Label(threat)}";
             DefenseLog.Info?.Invoke("  " + DefenseDiagnosis.Describe(label, in gate));
         }
     }
@@ -247,8 +194,13 @@ internal static class TbmDiagnostics
         if (hasUnit)
         {
             need = info.CalcAttacksNeeded(trackedUnit);
-            opportunity = CombatAI.AnalyzeTarget(station, site, track, out waiting, 0f, -1f, 1f).opportunity;
-            block = ClassifyBlock(station, info, site, trackedUnit, track);
+            opportunity = DefenseInjection.ScoreWithoutHold(station, site, track, out waiting);
+            if (opportunity > 0f && TbmDefensePlugin.DefenseActive && DefenseCoordinator.Holds(threat.persistentID.Id, site.persistentID.Id))
+            {
+                opportunity = 0f;
+                block = OpportunityBlock.Coordinator;
+            }
+            else if (opportunity <= 0f) block = ClassifyBlock(station, info, site, trackedUnit, track);
         }
         var gate = new SiteGate
         {
@@ -263,8 +215,7 @@ internal static class TbmDiagnostics
             Block = block,
             PotentialTargetsAge = -1f,
             Rank = DefenseCoordinator.RankOf(threat.persistentID.Id, site.persistentID.Id),
-            Assigned = DefenseCoordinator.TryGetEligible(threat.persistentID.Id, out uint eligible) &&
-                eligible == site.persistentID.Id
+            Assigned = DefenseCoordinator.AssignedTo(threat.persistentID.Id, site.persistentID.Id)
         };
         ReadTurrets(station, threat, levelNow, ref gate);
         return gate;
@@ -288,9 +239,9 @@ internal static class TbmDiagnostics
             if (!selfAimed)
             {
                 veto = missile.InterceptPriority(site, 5000f, info.costPerRound);
-                float interceptorSpeed = missile.GetWeaponInfo().GetMaxSpeed() * 0.67f;
-                if (interceptorSpeed > 0f)
-                    viability = CombatAI.InterceptViability(trackedUnit, site, station, requirements.maxRange, distance, interceptorSpeed);
+                float threatSpeed = (missile.GetWeaponInfo()?.GetMaxSpeed() ?? 0f) * 0.67f;
+                if (threatSpeed > 0f)
+                    viability = CombatAI.InterceptViability(trackedUnit, site, station, requirements.maxRange, distance, threatSpeed);
             }
         }
         var inputs = new OpportunityInputs
@@ -398,7 +349,4 @@ internal static class TbmDiagnostics
         }
         return false;
     }
-
-    private static string Label(Unit unit) =>
-        unit == null ? "unknown" : $"{unit.definition?.jsonKey ?? unit.unitName}#{unit.persistentID}";
 }

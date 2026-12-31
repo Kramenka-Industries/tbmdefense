@@ -31,12 +31,14 @@ internal static class HookTargets
     /// <summary>Returns the private fields the mod reads, or null when the game moved them.</summary>
     internal static IEnumerable<(string Name, FieldInfo Field)> ResolveFields()
     {
-        yield return ("Turret.potentialTargets", PotentialTargets());
-        yield return ("Turret.targetAcquisitionMode", TargetAcquisitionMode());
-        yield return ("FireControl.currentMissiles", CurrentMissiles());
-        yield return ("FireControl.subscribedWeaponStations", SubscribedWeaponStations());
-        yield return ("FireControl.attachedUnit", AttachedUnit());
-        yield return ("FireControlTarget.shotsRequired", ShotsRequired());
+        yield return ("Turret.fireControl", TurretController);
+        yield return ("FireControl.turrets", RegisteredTurrets);
+        yield return ("Turret.potentialTargets", PotentialTargets);
+        yield return ("Turret.targetAcquisitionMode", TargetAcquisitionMode);
+        yield return ("FireControl.currentMissiles", CurrentMissiles);
+        yield return ("FireControl.subscribedWeaponStations", SubscribedWeaponStations);
+        yield return ("FireControl.attachedUnit", AttachedUnit);
+        yield return ("FireControlTarget.shotsRequired", ShotsRequired);
     }
 
     /// <summary>Returns Turret.ChooseTarget(bool), the Phase 3 candidate-injection target.</summary>
@@ -53,20 +55,23 @@ internal static class HookTargets
     /// <summary>Returns FireControl.TargetHasInboundMissiles(Unit), the Phase 2 prefix target.</summary>
     internal static MethodInfo TargetHasInboundMissiles() => Find(typeof(FireControl), "TargetHasInboundMissiles", AnyInstance, typeof(Unit));
 
+    internal static readonly FieldInfo TurretController = FindField(typeof(Turret), "fireControl");
+    internal static readonly FieldInfo RegisteredTurrets = FindField(typeof(FireControl), "turrets");
+
     /// <summary>Returns Turret.potentialTargets, the list ChooseTarget clears every assessment interval.</summary>
-    internal static FieldInfo PotentialTargets() => FindField(typeof(Turret), "potentialTargets");
+    internal static readonly FieldInfo PotentialTargets = FindField(typeof(Turret), "potentialTargets");
 
     /// <summary>Returns Turret.targetAcquisitionMode, which decides whether potentialTargets is used.</summary>
-    internal static FieldInfo TargetAcquisitionMode() => FindField(typeof(Turret), "targetAcquisitionMode");
+    internal static readonly FieldInfo TargetAcquisitionMode = FindField(typeof(Turret), "targetAcquisitionMode");
 
     /// <summary>Returns FireControl.currentMissiles, the battery's own launched missiles.</summary>
-    internal static FieldInfo CurrentMissiles() => FindField(typeof(FireControl), "currentMissiles");
+    internal static readonly FieldInfo CurrentMissiles = FindField(typeof(FireControl), "currentMissiles");
 
     /// <summary>Returns FireControl.subscribedWeaponStations, the stations the battery plans salvos for.</summary>
-    internal static FieldInfo SubscribedWeaponStations() => FindField(typeof(FireControl), "subscribedWeaponStations");
+    internal static readonly FieldInfo SubscribedWeaponStations = FindField(typeof(FireControl), "subscribedWeaponStations");
 
     /// <summary>Returns FireControl.attachedUnit, the battery's owning unit and its faction HQ.</summary>
-    internal static FieldInfo AttachedUnit() => FindField(typeof(FireControl), "attachedUnit");
+    internal static readonly FieldInfo AttachedUnit = FindField(typeof(FireControl), "attachedUnit");
 
     /// <summary>Returns the constructor of FireControl's private per-target salvo entry.</summary>
     internal static ConstructorInfo FireControlTargetCtor() =>
@@ -74,7 +79,7 @@ internal static class HookTargets
             new[] { typeof(OpportunityThreat), typeof(TrackingInfo), typeof(WeaponStation) }, null);
 
     /// <summary>Returns FireControlTarget.shotsRequired, the shots its salvo plans for the target.</summary>
-    internal static FieldInfo ShotsRequired() => FireControlTargetType()?.GetField("shotsRequired", AnyInstance);
+    internal static readonly FieldInfo ShotsRequired = FireControlTargetType()?.GetField("shotsRequired", AnyInstance);
 
     private static Type FireControlTargetType() =>
         typeof(FireControl).GetNestedType("FireControlTarget", AnyInstance);

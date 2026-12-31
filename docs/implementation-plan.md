@@ -88,7 +88,7 @@ thread.
 
 ### Phase 2 — Per-weapon redundancy
 
-- Postfix `WeaponInfo.CalcAttacksNeeded(Unit)`: for a TBM target return
+- Postfix `WeaponInfo.CalcAttacksNeeded(Unit)`: for a qualifying launcher against a TBM return
   `max(vanilla, InterceptorsPerThreat)` (default 2, cap 3). This one value feeds
   `CombatAI.AnalyzeTarget`, `FireControl.HQTargetAssessment`,
   `FireControlTarget.shotsRequired` and the salvo planner, so it lifts the
@@ -110,7 +110,8 @@ is covered by `tools/DefenseTests`. Measured on 0.35.4: vanilla needs are 0.03 (
 **Ordered response (implemented first, main run 3).** `DefenseCoordinator` ticks at
 0.25 s on the server and, for every incoming TBM, names the one launcher site that
 should engage it. Candidates are the sites whose TBM launcher station is in range, has
-ammo, is not reloading and passes `CombatAI.InterceptViability`, ranked by distance
+ammo, is not reloading, has a fresh track and scores positively in `CombatAI.AnalyzeTarget`
+without the previous assignment hold. Sites rank by distance
 from the site to the impact point (`DefenseAssignment`). The impact point is the
 defended asset's position, or the TBM's predicted impact from its velocity and
 `Kinematics.FallTime` when the target is unresolved.
@@ -119,9 +120,16 @@ defended asset's position, or the TBM's predicted impact from its velocity and
   launcher answers a TBM and a second site only joins after the first has launched.
   Once every candidate has fired, the closest may fire again up to the budget, which
   keeps a single-site scenario double-tapping.
-- Eligible sites are excluded from eligibility while they already have an interceptor
-  in flight at that TBM (site-disjoint), and a site that has not launched after 5 s is
-  marked stalled for that threat so it cannot hold the TBM for the whole flight.
+- A site gets five simulation seconds to launch. Changing the assignment or the
+  number of in-flight interceptors restarts the timer. A timeout takes that site
+  out of consideration for at least five simulation seconds. Try all other sites
+  before retrying the oldest timeout. With no candidates, scoring
+  continues without a hold. Once the budget is spent, all qualifying sites hold.
+- Launchers registered to one radar controller or subscribed to one salvo
+  planner share an assignment and
+  shot history. Their nearest ready launcher determines the rank. The game
+  distributes the target among registered turrets. Other holds follow the
+  station owner, falling back to the analyzer when the owner is unavailable.
 - Injection is three optional patches: `CombatAI.AnalyzeTarget` postfix zeroes the
   opportunity for a TBM launcher the coordinator did not name, `Turret.ChooseTarget`
   prefix re-adds the eligible TBM to `potentialTargets` when the faction track is

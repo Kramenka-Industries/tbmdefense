@@ -25,15 +25,18 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
     private ConfigEntry<int> interceptorsPerThreat;
     private ConfigEntry<int> maxInterceptorsPerThreat;
     private bool catalogued;
+    private bool running;
+    private float lastLevelTime;
+    private float nextPass;
 
     // Hot-path copies of the redundancy settings, refreshed on any setting change.
-    private static bool phase2Armed;
+    private static bool defenseArmed;
     private static int interceptorBudget = 2;
     private static int maxInterceptorBudget = 3;
     private static float launcherRange = 15000f;
 
     /// <summary>Returns whether the redundancy patches should act; server-only and never while DryRun is set.</summary>
-    internal static bool Phase2Active => phase2Armed && ServerActive();
+    internal static bool DefenseActive => defenseArmed && ServerActive();
 
     /// <summary>Returns the configured interceptors per TBM, clamped when read.</summary>
     internal static int InterceptorsPerThreat => interceptorBudget;
@@ -68,7 +71,7 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         defenseEnabled = Config.Bind("Defense", "Enabled", true,
             "Run the mod on the server: the diagnosis pass and, when DryRun is false, the redundancy patches.");
         dryRun = Config.Bind("Defense", "DryRun", true,
-            "Diagnose only, leave all targeting vanilla. Set false to enable the Phase 2 redundancy patches.");
+            "Diagnose only, leave all targeting vanilla. Set false to enable redundancy and ordered site assignments.");
         launcherMinRange = Config.Bind("Defense", "LauncherMinRange", 15000f,
             "Minimum maxRange in metres for a station to count as a TBM launcher site. 15000 keeps the R9, " +
             "NL-98 and RAM-45 (Boltstrike) and drops IR and short-range SAMs that cannot reach a re-entering TBM.");
@@ -78,6 +81,7 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
             "Upper bound for InterceptorsPerThreat, so a misconfigured budget cannot drain a battery.");
         verbosity.SettingChanged += ConfigureLogging;
         defenseEnabled.SettingChanged += OnDefenseSettingChanged;
+        launcherMinRange.SettingChanged += OnDefenseSettingChanged;
         dryRun.SettingChanged += OnDefenseSettingChanged;
         interceptorsPerThreat.SettingChanged += OnDefenseSettingChanged;
         maxInterceptorsPerThreat.SettingChanged += OnDefenseSettingChanged;
@@ -89,7 +93,7 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
     private static void RefreshSettings()
     {
         if (instance == null) return;
-        phase2Armed = instance.defenseEnabled.Value && !instance.dryRun.Value;
+        defenseArmed = instance.defenseEnabled.Value && !instance.dryRun.Value;
         interceptorBudget = DefensePolicy.TbmBudget(instance.interceptorsPerThreat.Value, instance.maxInterceptorsPerThreat.Value);
         maxInterceptorBudget = Math.Max(instance.maxInterceptorsPerThreat.Value, 1);
         launcherRange = instance.launcherMinRange.Value;
@@ -99,6 +103,7 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
     private static void OnDefenseSettingChanged(object sender, EventArgs args)
     {
         RefreshSettings();
+        instance.ResetSimulation();
         DefenseLog.Info?.Invoke($"Defense settings: Enabled={instance.defenseEnabled.Value}, DryRun={instance.dryRun.Value}, " +
             $"interceptors={interceptorBudget}/{maxInterceptorBudget}, LauncherMinRange={instance.launcherMinRange.Value:F0}m");
     }
@@ -114,6 +119,8 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
     private void InstallHooks()
     {
         harmony = new Harmony(PluginId);
+        var missing = HookTargets.Missing();
+        if (missing.Count > 0) DefenseLog.Warning?.Invoke("Hook targets missing: " + string.Join(", ", missing));
         foreach (var (name, method) in HookTargets.Resolve())
         {
             DefenseLog.Debug?.Invoke($"hook {name}: {(method == null ? "missing" : method.Name)}");
@@ -172,8 +179,6 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         {
             instance.catalogued = true;
             foreach (var line in DefenseCatalogue.Describe(__instance)) DefenseLog.Info?.Invoke(line);
-            var missing = HookTargets.Missing();
-            if (missing.Count > 0) DefenseLog.Warning?.Invoke("Hook targets missing: " + string.Join(", ", missing));
         }
         catch (Exception error)
         {
@@ -181,13 +186,44 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         }
     }
 
-    /// <summary>Runs the read-only TBM diagnosis once per second on the server.</summary>
+    private void ResetSimulation()
+    {
+        running = false;
+        nextPass = 0f;
+        DefenseCoordinator.Reset();
+        TbmDiagnostics.Reset();
+    }
+
     private void Update()
     {
-        if (!defenseEnabled.Value) return;
-        float now = Time.unscaledTime;
-        DefenseCoordinator.Tick(now, launcherMinRange.Value);
-        TbmDiagnostics.Tick(now, dryRun.Value, launcherMinRange.Value);
+        if (!defenseEnabled.Value || !ServerActive())
+        {
+            if (running) ResetSimulation();
+            return;
+        }
+        float now = Time.timeSinceLevelLoad;
+        if (running && now < lastLevelTime) ResetSimulation();
+        running = true;
+        lastLevelTime = now;
+        if (Time.timeScale <= 0f || now < nextPass) return;
+        nextPass = now + DefenseCoordinator.IntervalSeconds;
+        try
+        {
+            DefenseCoordinator.Tick(now, launcherRange);
+        }
+        catch (Exception error)
+        {
+            DefenseCoordinator.Reset();
+            DefenseLog.WarnOnce(error, nameof(DefenseCoordinator));
+        }
+        try
+        {
+            TbmDiagnostics.Tick(now, dryRun.Value, launcherRange);
+        }
+        catch (Exception error)
+        {
+            DefenseLog.WarnOnce(error, nameof(TbmDiagnostics));
+        }
     }
 
     /// <summary>Detaches configuration callbacks and removes the plugin's patches.</summary>
@@ -196,12 +232,12 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         DefenseLog.Debug?.Invoke("Removing hooks");
         if (verbosity != null) verbosity.SettingChanged -= ConfigureLogging;
         if (defenseEnabled != null) defenseEnabled.SettingChanged -= OnDefenseSettingChanged;
+        if (launcherMinRange != null) launcherMinRange.SettingChanged -= OnDefenseSettingChanged;
         if (dryRun != null) dryRun.SettingChanged -= OnDefenseSettingChanged;
         if (interceptorsPerThreat != null) interceptorsPerThreat.SettingChanged -= OnDefenseSettingChanged;
         if (maxInterceptorsPerThreat != null) maxInterceptorsPerThreat.SettingChanged -= OnDefenseSettingChanged;
-        phase2Armed = false;
-        DefenseCoordinator.Reset();
-        TbmDiagnostics.Reset();
+        defenseArmed = false;
+        ResetSimulation();
         harmony?.UnpatchSelf();
         DefenseLog.Reset();
         instance = null;
