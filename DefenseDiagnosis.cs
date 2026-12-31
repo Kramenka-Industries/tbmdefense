@@ -1,3 +1,7 @@
+global using GateSignature = (TbmDefense.DefenseGate Gate, string Track, float Need, int Inbound, int Attackers,
+    TbmDefense.OpportunityClass? Score, bool Waiting, TbmDefense.OpportunityBlock Block, string Mode,
+    string Potential, int Rank, bool Assigned);
+
 namespace TbmDefense;
 
 /// <summary>Names the first game gate that stops a launcher site from engaging an incoming TBM.</summary>
@@ -16,7 +20,7 @@ internal enum DefenseGate
 internal enum OpportunityClass { MinValue, Zero, Positive }
 
 /// <summary>Names the first check inside AnalyzeTarget that zeroes the opportunity for a TBM.</summary>
-internal enum OpportunityBlock { None, TypeLookup, Altitude, Speed, Signature, ArmorTier, ValueVeto, Viability, Range }
+internal enum OpportunityBlock { None, TypeLookup, Altitude, Speed, Signature, ArmorTier, ValueVeto, Viability, Range, Coordinator }
 
 /// <summary>The AnalyzeTarget inputs that can zero an opportunity, measured at the call site.</summary>
 internal struct OpportunityInputs
@@ -115,6 +119,7 @@ internal static class DefenseDiagnosis
         OpportunityBlock.ArmorTier => "armor-tier",
         OpportunityBlock.ValueVeto => "value-veto",
         OpportunityBlock.Viability => "viability",
+        OpportunityBlock.Coordinator => "coordinator",
         OpportunityBlock.Range => "range",
         _ => "none"
     };
@@ -155,18 +160,18 @@ internal static class DefenseDiagnosis
     /// Returns the discrete state the log deduplicates on. Continuous values (track age, distance)
     /// are excluded so a steady site produces no repeated lines and no main-thread log stalls.
     /// </summary>
-    internal static string Signature(in SiteGate gate)
+    internal static GateSignature Signature(in SiteGate gate)
     {
         var track = !gate.HasTrack ? "missing"
             : !gate.HasUnit ? "unresolved"
             : gate.TrackAge > StaleTrackSeconds ? "stale"
             : "fresh";
-        var analyze = !gate.HasTrack || !gate.HasUnit
-            ? "skipped"
-            : $"{ClassifyOpportunity(gate.Opportunity)}/{gate.WaitingForAlliedAttacks}";
-        var block = Classify(gate) == DefenseGate.NoOpportunity ? BlockLabel(gate.Block) : "none";
-        return $"{Classify(gate)}|{track}|{gate.AttacksNeeded:F2}|{gate.MissileAttacks}|{gate.Attackers}|" +
-            $"{analyze}|{block}|{ModeToken(in gate)}|{PotentialLabel(in gate)}|{gate.Rank}|{gate.Assigned}";
+        var kind = Classify(gate);
+        bool scored = gate.HasTrack && gate.HasUnit;
+        return (kind, track, (float)System.Math.Round(gate.AttacksNeeded, 2), gate.MissileAttacks, gate.Attackers,
+            scored ? ClassifyOpportunity(gate.Opportunity) : null, scored && gate.WaitingForAlliedAttacks,
+            kind == DefenseGate.NoOpportunity ? gate.Block : OpportunityBlock.None,
+            ModeToken(in gate), PotentialLabel(in gate), gate.Rank, gate.Assigned);
     }
 
     /// <summary>Formats one site line: the blocking gate first, then the numbers behind it.</summary>

@@ -23,4 +23,4 @@ dotnet run --project tools/AssemblyInspector/AssemblyInspector.csproj -- \
   '/path/to/OtherAssembly.dll' 'TypeName' 'MethodName'
 ```
 
-The tool targets the installed .NET 10 SDK so it can run on this development machine. It is separate from the BepInEx plugin, which targets .NET Standard 2.0. Restore uses only the installed SDK and local BepInEx Cecil DLL; the repository root’s `NuGet.Config` disables network package sources. The plugin project excludes this tool's source files.
+The tool targets the installed .NET 10 SDK so it can run on this development machine. It is separate from the BepInEx plugin, which targets .NET Standard 2.1. Restore uses only the installed SDK and local BepInEx Cecil DLL; the repository root’s `NuGet.Config` disables network package sources. The plugin project excludes this tool's source files.

@@ -16,87 +16,70 @@ namespace TbmDefense;
 internal static class DefenseCoordinator
 {
     internal const float IntervalSeconds = 0.25f;
-    // A chosen site that has not launched after this long is skipped so it cannot hold the TBM.
-    internal const float StallSeconds = 5f;
-
-    private sealed class Plan
-    {
-        internal uint EligibleSite;
-        internal uint[] Ranked = System.Array.Empty<uint>();
-        internal int CommittedAtEligible;
-        internal float EligibleSince;
-    }
-
-    private static readonly List<Missile> threats = new();
-    private static readonly List<Unit> sites = new();
+    internal static readonly List<Missile> Threats = new();
+    internal static readonly List<Unit> Sites = new();
     private static readonly List<Missile> interceptors = new();
+    private static readonly HashSet<uint> active = new();
     private static readonly List<SiteCandidate> candidates = new();
-    private static readonly Dictionary<uint, Plan> plans = new();
-    private static readonly Dictionary<uint, HashSet<uint>> usedSites = new();
-    private static readonly Dictionary<uint, HashSet<uint>> stalledSites = new();
+    private static readonly Dictionary<uint, EngagementPlan> plans = new();
     private static readonly Dictionary<uint, List<uint>> eligibleBySite = new();
-    private static readonly Dictionary<uint, int> inboundCount = new();
-    private static readonly List<uint> staleThreats = new();
-    private static readonly List<uint> staleSites = new();
-    private static readonly List<uint> staleCounts = new();
-    private static float nextPass;
+    private static readonly List<uint> stale = new();
     private static float launcherMinRange;
 
     /// <summary>Clears every decision when the plugin unloads or a level changes.</summary>
     internal static void Reset()
     {
-        threats.Clear();
-        sites.Clear();
+        Threats.Clear();
+        Sites.Clear();
         interceptors.Clear();
         candidates.Clear();
+        active.Clear();
         plans.Clear();
-        usedSites.Clear();
-        stalledSites.Clear();
         eligibleBySite.Clear();
-        inboundCount.Clear();
-        nextPass = 0f;
-        launcherMinRange = 0f;
+        stale.Clear();
     }
 
-    /// <summary>Rebuilds the ordered response decisions on the server at most four times a second.</summary>
     internal static void Tick(float now, float minimumRange)
     {
-        if (Time.timeScale <= 0f) return;
-        if (now < nextPass) return;
-        nextPass = now + IntervalSeconds;
-        if (!TbmDefensePlugin.ServerActive()) return;
         launcherMinRange = minimumRange;
-
         Collect();
-        usedSites.Clear();
-        inboundCount.Clear();
+        stale.Clear();
+        foreach (uint id in plans.Keys)
+            if (!active.Contains(id)) stale.Add(id);
+        foreach (uint id in stale) plans.Remove(id);
+        if (Threats.Count == 0)
+        {
+            eligibleBySite.Clear();
+            return;
+        }
+
+        foreach (var list in eligibleBySite.Values) list.Clear();
+        foreach (var plan in plans.Values) plan.BeginPass();
         foreach (var missile in interceptors)
         {
-            uint target = missile.targetID.Id;
-            if (target == 0) continue;
-            if (!usedSites.TryGetValue(target, out var used)) usedSites[target] = used = new HashSet<uint>();
-            if (missile.ownerID.IsValid) used.Add(missile.ownerID.Id);
-            inboundCount.TryGetValue(target, out int count);
-            inboundCount[target] = count + 1;
+            if (plans.TryGetValue(missile.targetID.Id, out var plan))
+                plan.CountShot(missile.ownerID.IsValid ? missile.ownerID.Id : null);
         }
-
-        eligibleBySite.Clear();
-        int budget = DefensePolicy.TbmBudget(TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat);
-        foreach (var threat in threats) Decide(threat, now, budget);
-        PruneStates();
-    }
-
-    /// <summary>Returns whether the coordinator has a decision for this TBM and which site it named.</summary>
-    internal static bool TryGetEligible(uint threatId, out uint siteId)
-    {
-        if (plans.TryGetValue(threatId, out var plan))
+        foreach (var threat in Threats)
         {
-            siteId = plan.EligibleSite;
-            return true;
+            try { Decide(threat, now, TbmDefensePlugin.InterceptorsPerThreat); }
+            catch (System.Exception error)
+            {
+                plans.Remove(threat.persistentID.Id);
+                DefenseLog.WarnOnce(error, nameof(Decide));
+            }
         }
-        siteId = 0;
-        return false;
+        stale.Clear();
+        foreach (var pair in eligibleBySite)
+            if (pair.Value.Count == 0) stale.Add(pair.Key);
+        foreach (uint id in stale) eligibleBySite.Remove(id);
     }
+
+    internal static bool Holds(uint threat, uint site) =>
+        plans.TryGetValue(threat, out var plan) && plan.Holds(site);
+
+    internal static bool AssignedTo(uint threat, uint site) =>
+        plans.TryGetValue(threat, out var plan) && plan.Assigned == site;
 
     /// <summary>Returns the threat ids currently assigned to this site, empty when none.</summary>
     internal static List<uint> EligibleThreatsFor(uint siteId) =>
@@ -108,41 +91,39 @@ internal static class DefenseCoordinator
     internal static int RankOf(uint threatId, uint siteId)
     {
         if (!plans.TryGetValue(threatId, out var plan)) return -1;
-        var ranked = plan.Ranked;
-        for (int i = 0; i < ranked.Length; i++)
-        {
-            if (ranked[i] == siteId) return i;
-        }
-        return -1;
+        return plan.Ranked.IndexOf(siteId);
     }
 
     private static void Collect()
     {
-        threats.Clear();
-        sites.Clear();
+        Threats.Clear();
+        Sites.Clear();
+        active.Clear();
         interceptors.Clear();
         foreach (var unit in UnitRegistry.allUnits)
         {
-            if (unit == null || unit.disabled) continue;
+            if (unit == null || unit.disabled || !unit.IsServer) continue;
             if (unit is Missile missile)
             {
-                if (!missile.IsServer) continue;
-                if (missile.GetComponent<BallisticMissileGuidance>() != null)
+                if (DefenseRedundancy.IsIncomingTbm(missile))
                 {
-                    if (!missile.disabled) threats.Add(missile);
+                    Threats.Add(missile);
+                    uint id = missile.persistentID.Id;
+                    active.Add(id);
+                    if (!plans.ContainsKey(id)) plans.Add(id, new EngagementPlan());
                 }
-                else if (missile.targetID.IsValid)
-                {
-                    interceptors.Add(missile);
-                }
-                continue;
+                else if (missile.targetID.IsValid) interceptors.Add(missile);
             }
-            // Aircraft hardpoints are not defence sites.
-            if (unit is Aircraft || !unit.IsServer || unit.NetworkHQ == null) continue;
-            if (HasLauncher(unit)) sites.Add(unit);
+            else if (unit is not Aircraft) Sites.Add(unit);
         }
-        sites.Sort((left, right) => left.persistentID.Id.CompareTo(right.persistentID.Id));
-        threats.Sort((left, right) => left.persistentID.Id.CompareTo(right.persistentID.Id));
+        if (Threats.Count == 0)
+        {
+            Sites.Clear();
+            return;
+        }
+        Sites.RemoveAll(site => site.NetworkHQ == null || !HasLauncher(site));
+        Sites.Sort((a, b) => a.persistentID.Id.CompareTo(b.persistentID.Id));
+        Threats.Sort((a, b) => a.persistentID.Id.CompareTo(b.persistentID.Id));
     }
 
     private static bool HasLauncher(Unit unit)
@@ -160,86 +141,48 @@ internal static class DefenseCoordinator
         uint id = threat.persistentID.Id;
         threat.targetID.TryGetUnit(out var victim);
         GlobalPosition impact = ImpactPoint(threat, victim);
-        float threatMaxSpeed = ThreatTopSpeed(threat);
+        var position = threat.GlobalPosition();
 
         candidates.Clear();
-        foreach (var site in sites)
+        foreach (var site in Sites)
         {
-            if (site.NetworkHQ == null || threat.NetworkHQ == null || site.NetworkHQ == threat.NetworkHQ) continue;
-            float threatDistance = FastMath.Distance(site.GlobalPosition(), threat.GlobalPosition());
-            if (!CanEngage(site, threat, threatDistance, threatMaxSpeed)) continue;
+            if (site.NetworkHQ == null || threat.NetworkHQ == null || site.NetworkHQ.faction == threat.NetworkHQ.faction) continue;
+            float threatDistance = FastMath.Distance(site.GlobalPosition(), position);
+            if (!CanEngage(site, threat, threatDistance)) continue;
             float impactDistance = FastMath.Distance(site.GlobalPosition(), impact);
             candidates.Add(new SiteCandidate(site.persistentID.Id, impactDistance, threatDistance));
         }
         DefenseAssignment.Rank(candidates);
 
-        usedSites.TryGetValue(id, out var used);
-        stalledSites.TryGetValue(id, out var stalled);
-        inboundCount.TryGetValue(id, out int committed);
-        uint chosen = DefenseAssignment.Choose(candidates, used, stalled, committed, budget) ?? 0;
-
-        bool planned = plans.TryGetValue(id, out var plan);
-        // A chosen site that never fires must not hold the TBM: after StallSeconds try the next one.
-        if (planned && chosen != 0 && chosen == plan.EligibleSite && committed == plan.CommittedAtEligible &&
-            now - plan.EligibleSince > StallSeconds)
-        {
-            if (stalled == null)
-            {
-                stalled = new HashSet<uint>();
-                stalledSites[id] = stalled;
-            }
-            if (stalled.Add(chosen))
-            {
-                DefenseLog.Info?.Invoke($"stall tbm {Label(threat)}: {SiteLabel(chosen)} no launch after " +
-                    $"{StallSeconds:F0}s, trying the next site");
-                chosen = DefenseAssignment.Choose(candidates, used, stalled, committed, budget) ?? 0;
-                planned = false;
-                plan = null;
-            }
-        }
-
-        if (!planned || plan.EligibleSite != chosen)
-        {
-            LogAssignment(threat, chosen, committed, budget, impact, victim);
-            plan = new Plan { EligibleSite = chosen, EligibleSince = now, CommittedAtEligible = committed };
-        }
-        plan.Ranked = RankedSites();
-        plans[id] = plan;
-        if (chosen != 0)
+        var plan = plans[id];
+        var previous = plan.Assigned;
+        bool spent = plan.Spent;
+        var stalled = plan.Decide(candidates, now, budget);
+        if (stalled.HasValue)
+            DefenseLog.Info?.Invoke($"stall tbm {Label(threat)}: {SiteLabel(stalled.Value)} no launch after {EngagementPlan.StallSeconds:F0}s");
+        if (previous != plan.Assigned || spent != plan.Spent)
+            LogAssignment(threat, plan, budget, impact, victim);
+        if (plan.Assigned is uint chosen)
         {
             if (!eligibleBySite.TryGetValue(chosen, out var list)) eligibleBySite[chosen] = list = new List<uint>();
             list.Add(id);
         }
     }
 
-    private static uint[] RankedSites()
+    private static bool CanEngage(Unit site, Missile threat, float distance)
     {
-        var ranked = new uint[candidates.Count];
-        for (int i = 0; i < ranked.Length; i++) ranked[i] = candidates[i].SiteId;
-        return ranked;
-    }
-
-    private static bool CanEngage(Unit site, Missile threat, float threatDistance, float threatMaxSpeed)
-    {
+        var tracks = site.NetworkHQ.trackingDatabase;
+        if (tracks == null || !tracks.TryGetValue(threat.persistentID, out var track) || track == null ||
+            !track.Observed() || !track.TryGetUnit(out var target) || target != threat) return false;
         foreach (var station in site.weaponStations)
         {
             var info = station?.WeaponInfo;
             if (!DefenseCatalogue.IsTbmLauncher(info, launcherMinRange)) continue;
-            if (station.Ammo <= 0 || station.Reloading) continue;
-            if (station.Turrets == null || station.Turrets.Count == 0) continue;
-            float range = info.targetRequirements.maxRange;
-            if (threatDistance > range) continue;
-            // Same geometry gate AnalyzeTarget applies: a launcher that cannot catch the TBM is out.
-            if (CombatAI.InterceptViability(threat, site, station, range, threatDistance, threatMaxSpeed) <= 0f) continue;
-            return true;
+            if (station.Ammo <= 0 || station.Reloading || station.Turrets == null || station.Turrets.Count == 0) continue;
+            if (distance >= info.targetRequirements.maxRange) continue;
+            if (DefenseInjection.ScoreWithoutHold(station, site, track, out _) > 0f) return true;
         }
         return false;
-    }
-
-    private static float ThreatTopSpeed(Missile threat)
-    {
-        var info = threat.GetWeaponInfo();
-        return info != null ? info.GetMaxSpeed() * 0.67f : 0f;
     }
 
     /// <summary>Returns the defended asset's position, or the TBM's predicted impact when it is unknown.</summary>
@@ -255,65 +198,26 @@ internal static class DefenseCoordinator
         return new GlobalPosition(position.x + velocity.x * fall, 0f, position.z + velocity.z * fall);
     }
 
-    private static void LogAssignment(Missile threat, uint chosen, int committed, int budget, GlobalPosition impact, Unit victim)
+    private static void LogAssignment(Missile threat, EngagementPlan plan, int budget, GlobalPosition impact, Unit victim)
     {
         if (DefenseLog.Info == null) return;
-        var prefix = TbmDefensePlugin.Phase2Active ? "" : "(dry-run) ";
-        if (chosen == 0)
+        var prefix = TbmDefensePlugin.DefenseActive ? "" : "(dry-run) ";
+        int committed = plan.Committed;
+        if (plan.Assigned is not uint chosen)
         {
-            DefenseLog.Info?.Invoke($"{prefix}assign tbm {Label(threat)}: no site ({committed}/{budget} interceptors committed)");
+            DefenseLog.Info?.Invoke($"{prefix}assign tbm {Label(threat)}: {(plan.Spent ? "budget spent" : "no assignment")} ({committed}/{budget} interceptors committed)");
             return;
         }
         float impactDistance = 0f;
         if (UnitRegistry.TryGetUnit(new PersistentID { Id = chosen }, out var site) && site != null)
             impactDistance = FastMath.Distance(site.GlobalPosition(), impact);
-        int rank = RankOfCandidate(chosen);
+        int rank = plan.Ranked.IndexOf(chosen);
         DefenseLog.Info?.Invoke($"{prefix}assign tbm {Label(threat)}: {SiteLabel(chosen)} " +
             $"rank={rank} impactDist={impactDistance:F0} target={(victim == null ? "none" : Label(victim))} " +
             $"committed={committed}/{budget}");
     }
 
-    private static int RankOfCandidate(uint siteId)
-    {
-        for (int i = 0; i < candidates.Count; i++)
-        {
-            if (candidates[i].SiteId == siteId) return i;
-        }
-        return -1;
-    }
-
-    private static void PruneStates()
-    {
-        staleThreats.Clear();
-        foreach (var id in plans.Keys)
-        {
-            bool alive = false;
-            foreach (var threat in threats)
-            {
-                if (threat.persistentID.Id == id) { alive = true; break; }
-            }
-            if (!alive) staleThreats.Add(id);
-        }
-        foreach (var id in staleThreats)
-        {
-            plans.Remove(id);
-            stalledSites.Remove(id);
-        }
-        staleSites.Clear();
-        foreach (var id in usedSites.Keys)
-        {
-            if (!inboundCount.ContainsKey(id)) staleSites.Add(id);
-        }
-        foreach (var id in staleSites) usedSites.Remove(id);
-        staleCounts.Clear();
-        foreach (var id in stalledSites.Keys)
-        {
-            if (!plans.ContainsKey(id)) staleCounts.Add(id);
-        }
-        foreach (var id in staleCounts) stalledSites.Remove(id);
-    }
-
-    private static string Label(Unit unit) =>
+    internal static string Label(Unit unit) =>
         unit == null ? "unknown" : $"{unit.definition?.jsonKey ?? unit.unitName}#{unit.persistentID}";
 
     private static string SiteLabel(uint siteId)

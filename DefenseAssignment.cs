@@ -53,13 +53,73 @@ internal static class DefenseAssignment
         for (int i = 0; i < ranked.Count; i++)
         {
             uint site = ranked[i].SiteId;
-            if (!usedSites.Contains(site) && !stalledSites.Contains(site)) return site;
+            if (usedSites?.Contains(site) != true && stalledSites?.Contains(site) != true) return site;
         }
         for (int i = 0; i < ranked.Count; i++)
         {
             uint site = ranked[i].SiteId;
-            if (!stalledSites.Contains(site)) return site;
+            if (stalledSites?.Contains(site) != true) return site;
         }
         return null;
+    }
+}
+
+/// <summary>Tracks one missile's in-flight shots and the time its current launcher has had to fire.</summary>
+internal sealed class EngagementPlan
+{
+    internal const float StallSeconds = 5f;
+    internal readonly List<uint> Ranked = new();
+    private readonly HashSet<uint> used = new();
+    private readonly HashSet<uint> stalled = new();
+    private readonly Dictionary<uint, float> retryAt = new();
+    private int previousCount;
+    private float since;
+    internal int Committed { get; private set; }
+    internal uint? Assigned { get; private set; }
+    internal bool Spent { get; private set; }
+
+    internal bool Holds(uint site) => Spent || (Assigned.HasValue && Assigned != site);
+
+    internal void BeginPass()
+    {
+        used.Clear();
+        Committed = 0;
+    }
+
+    internal void CountShot(uint? owner)
+    {
+        Committed++;
+        if (owner.HasValue) used.Add(owner.Value);
+    }
+
+    /// <summary>Returns the site that timed out on this pass, if any.</summary>
+    internal uint? Decide(List<SiteCandidate> candidates, float now, int budget)
+    {
+        Ranked.Clear();
+        foreach (var candidate in candidates)
+        {
+            uint site = candidate.SiteId;
+            Ranked.Add(site);
+            if (retryAt.TryGetValue(site, out float retry) && now >= retry)
+            {
+                stalled.Remove(site);
+                retryAt.Remove(site);
+            }
+        }
+
+        Spent = Committed >= budget;
+        uint? next = DefenseAssignment.Choose(candidates, used, stalled, Committed, budget);
+        uint? timeout = null;
+        if (next.HasValue && next == Assigned && previousCount == Committed && now - since >= StallSeconds)
+        {
+            timeout = next;
+            stalled.Add(next.Value);
+            retryAt[next.Value] = now + StallSeconds;
+            next = DefenseAssignment.Choose(candidates, used, stalled, Committed, budget);
+        }
+        if (next != Assigned || previousCount != Committed) since = now;
+        Assigned = next;
+        previousCount = Committed;
+        return timeout;
     }
 }

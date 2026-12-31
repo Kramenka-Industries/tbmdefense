@@ -26,6 +26,17 @@ internal static class DefenseLog
         Trace = level >= DefenseVerbosity.Trace ? message => Detail("Trace", message) : null;
     }
 
+    private static readonly System.Collections.Generic.HashSet<string> warned = new();
+
+    internal static void WarnOnce(Exception error, [System.Runtime.CompilerServices.CallerMemberName] string operation = "")
+    {
+        if (Warning != null && warned.Add(operation)) Warning($"{operation} failed: {error}");
+    }
+
     /// <summary>Releases references to the plugin logger on unload.</summary>
-    internal static void Reset() => Error = Warning = Info = Debug = Trace = null;
+    internal static void Reset()
+    {
+        warned.Clear();
+        Error = Warning = Info = Debug = Trace = null;
+    }
 }

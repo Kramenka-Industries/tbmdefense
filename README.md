@@ -11,10 +11,9 @@ phased plan are in [docs/implementation-plan.md](docs/implementation-plan.md).
 
 ## Current state
 
-Phases 0, 1 and 2 are implemented. With the default `DryRun = true` the plugin
+Phases 0–2 and the ordered response in Phase 3 are implemented. With the default `DryRun = true` the plugin
 changes no gameplay and only reports what the game contains and why vanilla target
-scoring refuses an incoming TBM; set `DryRun = false` to enable the Phase 2
-redundancy patches:
+scoring refuses an incoming TBM; set `DryRun = false` to enable redundancy and ordered assignments.
 
 - the defensive weapon catalogue (interceptors, ranges, `pK`, cost, warhead type) and
   the units whose prefabs carry each weapon, logged at `Info` when the encyclopedia
@@ -31,21 +30,23 @@ redundancy patches:
   capped per tick, so a steady battlefield logs nothing and the game is not stalled by
   log writes;
 - with `DryRun = false` on the server, Phase 2 raises `WeaponInfo.CalcAttacksNeeded`
-  for a TBM to `InterceptorsPerThreat` (never below vanilla) and keeps a battery on
+  for a qualifying interceptor against a TBM to `InterceptorsPerThreat` (never below vanilla) and keeps a battery on
   that TBM while it still has redundancy budget. That lifts the single-shot veto in
   `CombatAI.AnalyzeTarget`, `FireControl.HQTargetAssessment` and the salvo planner,
   so air defences double-tap instead of counting the first interceptor as enough;
 - with `DryRun = false` on the server, the Phase 3 ordered response assigns each TBM
-  to the one launcher site nearest the impact point, so the closest defence answers
-  first and the next site joins only after that interceptor has launched. Sites are
-  not given two shots each, a site that stalls is skipped after 5 s, and the
-  assignment is already computed in dry run and logged as `assign tbm ...` /
-  `rank=<n>` so it can be verified without changing gameplay.
+  to the nearest ready launcher with a fresh track and a positive game score.
+  After a launch, another available site gets priority. A lone launcher can fire again.
+  A site that fails to launch for five simulation seconds sits out the next five.
+  Without a candidate, the coordinator leaves scoring alone. A spent budget holds
+  all qualifying sites. Look for `assign tbm`, `rank=<n>*` and `why=coordinator`.
+  Dry runs use the game's unmodified scores, so predictions can differ from live play.
 
-Defence against a TBM is weighed by what the warhead would destroy, not by the value of
-the unit it is aimed at: `BlastModel` reproduces the game's own fragment and
-overpressure maths so a launch can be priced in expected loss. The design is in the
-plan, under *Threat valuation*.
+The coordinator scans units every 0.25 simulation seconds. Diagnostics reuse that
+scan once per simulation second. Changing a defence setting clears old assignments.
+
+`BlastModel` estimates blast damage for diagnostics and tests. Expected loss does
+not yet influence targeting. See *Threat valuation* in the implementation plan.
 
 ## Build and install
 
@@ -57,7 +58,7 @@ Set `NUCLEAR_OPTION_GAME` to override the detected game directory.
 
 - `just build` compiles `bin/TbmDefense.dll` with C# 14 targeting .NET Standard 2.1.
 - `just test` checks that every planned hook target still exists in the installed game
-  and that weapon classification matches the expected interceptor rules.
+  and verifies patch bindings, weapon rules, stall recovery, diagnostics and blast estimates.
 - `just install` copies the DLL to `BepInEx/plugins/`. Install on the server as well as
   clients: targeting is server-authoritative, so a client-only install changes nothing.
 - `just inspect WeaponInfo CalcAttacksNeeded` reads types, fields and IL from the game
