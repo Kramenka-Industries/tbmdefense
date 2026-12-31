@@ -135,7 +135,7 @@ internal static class DefenseCoordinator
     }
 
     // DistributeTurretTargets scores the entire battery with the last registered station.
-    // Only registered turrets share that decision. HQ salvo subscriptions are independent.
+    // HQTargetAssessment instead scores the first subscribed station for the whole salvo.
     private static void RegisterBattery(Unit site)
     {
         foreach (var station in site.weaponStations)
@@ -144,7 +144,12 @@ internal static class DefenseCoordinator
             foreach (var turret in station.Turrets)
             {
                 if (turret == null || HookTargets.TurretController?.GetValue(turret) is not FireControl control || control == null) continue;
-                if (HookTargets.RegisteredTurrets?.GetValue(control) is not List<Turret> members || !members.Contains(turret)) continue;
+                bool registered = HookTargets.RegisteredTurrets?.GetValue(control) is List<Turret> members && members.Contains(turret);
+                if (!registered)
+                {
+                    var stations = HookTargets.SubscribedWeaponStations?.GetValue(control) as List<WeaponStation>;
+                    if (stations == null || !stations.Contains(station)) continue;
+                }
                 if (HookTargets.AttachedUnit?.GetValue(control) is not Unit owner || owner == null) continue;
                 batteries[site.persistentID.Id] = owner.persistentID.Id;
                 return;

@@ -125,7 +125,8 @@ defended asset's position, or the TBM's predicted impact from its velocity and
   out of consideration for at least five simulation seconds. Try all other sites
   before retrying the oldest timeout. With no candidates, scoring
   continues without a hold. Once the budget is spent, all qualifying sites hold.
-- Launchers registered to the same radar controller share one assignment and
+- Launchers registered to one radar controller or subscribed to one salvo
+  planner share an assignment and
   shot history. Their nearest ready launcher determines the rank. The game
   distributes the target among registered turrets. Other holds follow the
   station owner, falling back to the analyzer when the owner is unavailable.

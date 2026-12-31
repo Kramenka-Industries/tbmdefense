@@ -57,21 +57,17 @@ internal static class DefenseRedundancy
             var stations = HookTargets.SubscribedWeaponStations?.GetValue(__instance) as List<WeaponStation>;
             // HQTargetAssessment scores the whole salvo with its first station.
             if (stations == null || stations.Count == 0 || !DefenseInjection.IsLauncherStation(stations[0])) return true;
-            var info = stations[0].WeaponInfo;
-            float needed = info.CalcAttacksNeeded(target);
+            if (HookTargets.CurrentMissiles?.GetValue(__instance) is not List<Missile> missiles ||
+                HookTargets.AttachedUnit?.GetValue(__instance) is not Unit attached || attached == null) return true;
 
+            float needed = stations[0].WeaponInfo.CalcAttacksNeeded(target);
             int own = 0;
-            var missiles = HookTargets.CurrentMissiles?.GetValue(__instance) as List<Missile>;
-            if (missiles != null)
+            foreach (var missile in missiles)
             {
-                foreach (var missile in missiles)
-                {
-                    if (missile != null && missile.targetID == target.persistentID) own++;
-                }
+                if (missile != null && missile.targetID == target.persistentID) own++;
             }
             TrackingInfo track = null;
-            var attached = HookTargets.AttachedUnit?.GetValue(__instance) as Unit;
-            var hq = attached != null ? attached.NetworkHQ : null;
+            var hq = attached.NetworkHQ;
             if (hq != null && hq.trackingDatabase != null) hq.trackingDatabase.TryGetValue(target.persistentID, out track);
             int committed = track == null
                 ? DefensePolicy.Committed(0, 0, own)

@@ -25,6 +25,12 @@ internal static class DefenseChecks
         battery.Decide(shared, 1, 2);
         check(battery.Assigned == 20, "shot from a shared battery advances to another controller");
 
+        var pair = new EngagementPlan();
+        pair.Decide(two, 0, 2);
+        check(pair.Decide(two, 5, 2) == 10 && pair.Assigned == 20, "second site takes over");
+        check(pair.Decide(two, 10, 2) == 20 && pair.Assigned == 10, "record second timeout before first retry");
+        check(pair.Decide(two, 15, 2) == 10 && pair.Assigned == 20, "both sites remain retryable");
+
         var three = new List<SiteCandidate>(two) { new(30, 3, 3) };
         var rotation = new EngagementPlan();
         rotation.Decide(three, 0, 2);
