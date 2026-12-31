@@ -256,6 +256,7 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         DefenseCoordinator.Reset();
         DefenseValuation.Reset();
         DefenseOutcomes.Reset();
+        DefenseRedundancy.Reset();
         TbmDiagnostics.Reset();
     }
 

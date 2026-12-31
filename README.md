@@ -37,19 +37,24 @@ redundancy, expected-loss policy and ordered assignments.
   so air defences double-tap instead of counting the first interceptor as enough;
 - with `DryRun = false` on the server, the Phase 3 coordinator prices each TBM once at
   launch from its warhead yield (`loss=`, `nuclear=`), defends the highest expected loss
-  first, and gives each TBM to the nearest ready launcher with a fresh track and a
-  positive game score as its preferred battery. A lone launcher can fire again.
-  Launchers sharing a radar controller or salvo planner count as one site. The nearest
-  ready launcher determines its rank and the game selects the firing turret.
-  Preferred assignment widens rather than reserving the shot: the preferred battery
-  alone may engage for the first second, a second battery may join after one second
-  without a launch, and every eligible battery after two seconds. Any launch restarts
-  the window, so the budget still holds. A site that fails to launch for five
-  simulation seconds sits out at least five more. Untried sites get priority over
-  retries, then the oldest timeout goes first. Without a candidate, the coordinator
-  leaves scoring alone. A spent budget holds all qualifying sites. Look for `price tbm`,
-  `assign tbm`, `widen tbm`, `rank=<n>*` and `why=coordinator`. Dry runs use the game's
-  unmodified scores, so predictions can differ from live play.
+  first, and gives each TBM to the nearest launcher that can fire and aim at it right
+  now (in range of the impact point, ammo above the reserve, not reloading, turret not
+  stowed or disabled, firing cones admitting the TBM, positive vanilla score) as its
+  preferred launcher. Every launcher is its own candidate, so trailers sharing one fire
+  control rank individually. The preferred launcher's opportunity is given a dominant
+  score so the game's own turret scoring picks the designated TBM over nearer cheaper
+  ones, and its `ChooseTarget` is re-run immediately on assignment. Preferred assignment
+  widens rather than reserving the shot: the preferred launcher alone may engage for
+  two seconds (one assessment interval), a second launcher may join after that, and
+  every eligible launcher after four seconds. Any launch restarts the window, so the
+  budget still holds. A launcher that fails to launch for six simulation seconds sits
+  out at least six more. Untried launchers get priority over retries, then the oldest
+  timeout goes first. A wave as large as the ready launchers gets one interceptor per
+  threat, an unreliable price gets one, otherwise the per-threat budget applies.
+  Without a candidate the coordinator leaves scoring alone, and a spent budget holds
+  all qualifying launchers. Look for `price tbm`, `assign tbm`, `widen tbm`,
+  `rank=<n>*` and `why=coordinator`. Dry runs use the game's unmodified scores, so
+  predictions can differ from live play.
 - expected-loss policy: a threat at or above `HighValueLoss` gets one more interceptor
   up to the cap; a nuclear warhead always gets the extra interceptor and is never
   suppressed; a reliable, non-nuclear threat below `MinExpectedLoss` (empty ground)
@@ -62,9 +67,10 @@ redundancy, expected-loss policy and ordered assignments.
   loss, aimed-at value)`, so the expected loss can only make the veto more permissive
   than vanilla: a zero price never stops every launcher. The launch aim point is led to
   the predicted intercept point, the impact point is converted into the floating-origin
-  scene frame before distances and linecasts, and a failed price is retried at most
-  every 5 s and only when the target or impact actually changed. `IncludeShips` gates
-  whether ships count as launcher sites.
+  scene frame before distances and linecasts, and a fallback price is kept until the
+  target changes. `IncludeShips` gates whether ships count as launcher sites. The
+  ammunition reserve is also enforced in the injection path, so a turret never fires
+  below it.
 - outcome measurement: `launch tbm …` when a TBM is first priced, `fire tbm …` for each
   interceptor fired at one (with the site and committed count), and `impact tbm …` /
   `kill tbm …` when it leaves the battle, so interceptions can be counted against

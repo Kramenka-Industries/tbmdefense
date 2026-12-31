@@ -15,6 +15,8 @@ namespace TbmDefense;
 internal static class DefenseRedundancy
 {
     // A missile's guidance component is fixed for its lifetime. Weak keys allow destroyed units to leave the cache.
+    // Last traced attacks-needed value per threat, so Trace only logs an actual change.
+    private static readonly Dictionary<uint, float> traced = new();
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Missile, object> guidance = new();
     private static readonly object ballistic = new();
     private static readonly object other = new();
@@ -47,13 +49,27 @@ internal static class DefenseRedundancy
                 __result = DefensePolicy.AttacksNeededForTbm(vanilla,
                     TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat);
             }
-            if (DefenseLog.Trace != null && __result != vanilla)
+            if (DefenseLog.Trace != null && __result != vanilla && Changed(target.persistentID.Id, __result))
                 DefenseLog.Trace?.Invoke($"attacks needed for {target.persistentID}: {vanilla:F2} -> {__result:F2}");
         }
         catch (Exception error)
         {
             DefenseLog.WarnOnce(error);
         }
+    }
+
+    /// <summary>Returns whether the traced value for this threat changed, recording the new one.</summary>
+    private static bool Changed(uint threatId, float value)
+    {
+        if (traced.TryGetValue(threatId, out float previous) && previous == value) return false;
+        traced[threatId] = value;
+        return true;
+    }
+
+    /// <summary>Clears the trace cache when the plugin unloads or a level changes.</summary>
+    internal static void Reset()
+    {
+        traced.Clear();
     }
 
     /// <summary>

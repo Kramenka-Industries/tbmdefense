@@ -36,6 +36,9 @@ internal static class HookTargets
     internal static IEnumerable<(string Name, FieldInfo Field)> ResolveFields()
     {
         yield return ("Turret.fireControl", TurretController);
+        yield return ("Turret.firingCones", FiringCones);
+        yield return ("Turret.stowed", TurretStowed);
+        yield return ("Turret.disabled", TurretDisabled);
         yield return ("FireControl.turrets", RegisteredTurrets);
         yield return ("Turret.potentialTargets", PotentialTargets);
         yield return ("Turret.targetAcquisitionMode", TargetAcquisitionMode);
@@ -76,6 +79,9 @@ internal static class HookTargets
         Find(typeof(Missile), "Detonate", AnyInstance, typeof(Vector3), typeof(bool), typeof(bool));
 
     internal static readonly FieldInfo TurretController = FindField(typeof(Turret), "fireControl");
+    internal static readonly FieldInfo FiringCones = FindField(typeof(Turret), "firingCones");
+    internal static readonly FieldInfo TurretStowed = FindField(typeof(Turret), "stowed");
+    internal static readonly FieldInfo TurretDisabled = FindField(typeof(Turret), "disabled");
     internal static readonly FieldInfo RegisteredTurrets = FindField(typeof(FireControl), "turrets");
 
     /// <summary>Returns Turret.potentialTargets, the list ChooseTarget clears every assessment interval.</summary>

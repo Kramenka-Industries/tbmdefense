@@ -33,8 +33,7 @@ internal struct ThreatPrice
 internal static class DefenseValuation
 {
     internal const float RepriceDistance = 200f;
-    // A failed price is retried at most this often, and only if the impact moved past this margin.
-    internal const float ZeroRetrySeconds = 5f;
+    // A fallback price is re-priced only when the target changes or the impact moves past this margin.
     internal const float ZeroRetryDistance = 50f;
     // Worst case is a large salvo of nuclear TBMs; cap the units priced per launch.
     internal const int MaxUnitsExamined = 512;
@@ -42,7 +41,7 @@ internal static class DefenseValuation
     internal const float AirbaseBonus = 2f;
 
     private static readonly Dictionary<uint, ThreatPrice> prices = new();
-    private static readonly Dictionary<uint, float> zeroLogged = new();
+    private static readonly HashSet<uint> zeroLogged = new();
     private static readonly List<Unit> inRange = new();
     private static readonly List<(float Value, BlastPart[] Parts)> priced = new();
     private static readonly List<uint> stale = new();
@@ -111,13 +110,13 @@ internal static class DefenseValuation
         uint assetId = ResolveAsset(missile) is { } asset ? asset.persistentID.Id : 0u;
         if (!IsReliable(price))
         {
-            // Retry slowly and only on a real change: a static off-target aim point stays put.
-            if (now - price.PricedAt < ZeroRetrySeconds) return;
-            if (assetId == price.AssetId && FastMath.Distance(price.Impact, impact) <= ZeroRetryDistance) return;
+            // A fallback price is not retried while the target is unchanged: the blast model found
+            // nothing to price, and the aimed-at asset's value already covers it.
+            if (assetId == price.AssetId) return;
             Price(missile, impact, now, first: false);
             return;
         }
-        float threshold = Mathf.Max(RepriceDistance, BlastModel.FragmentRange(price.Yield));
+        float threshold = Mathf.Max(Mathf.Max(RepriceDistance, BlastModel.FragmentRange(price.Yield)), ZeroRetryDistance * 2f);
         if (assetId == price.AssetId && FastMath.Distance(price.Impact, impact) <= threshold) return;
         Price(missile, impact, now, first: false);
     }
@@ -252,8 +251,7 @@ internal static class DefenseValuation
         price.Loss = fallback.Loss;
         price.Fallback = fallback.Fallback;
         uint id = missile.persistentID.Id;
-        if (zeroLogged.TryGetValue(id, out float logged) && now - logged < ZeroRetrySeconds) return price;
-        zeroLogged[id] = now;
+        if (!zeroLogged.Add(id)) return price;
         DefenseLog.Debug?.Invoke($"zero price for {Label(missile)} at {impact}: units={priced.Count} " +
             $"searched={inRange.Count} fallback={price.Loss:F0}");
         return price;
@@ -356,7 +354,7 @@ internal static class DefenseValuation
         foreach (var id in stale) prices.Remove(id);
         if (zeroLogged.Count == 0) return;
         stale.Clear();
-        foreach (var id in zeroLogged.Keys)
+        foreach (var id in zeroLogged)
         {
             if (!live.Contains(id)) stale.Add(id);
         }

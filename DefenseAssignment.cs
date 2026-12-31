@@ -26,20 +26,6 @@ internal static class DefenseAssignment
     /// <summary>Sorts candidates by distance to the impact point, then to the TBM, then by site id.</summary>
     internal static void Rank(List<SiteCandidate> candidates) => candidates.Sort(Compare);
 
-    /// <summary>Keep the closest viable launcher as the distance for each shared battery.</summary>
-    internal static void RankBatteries(List<SiteCandidate> candidates, HashSet<uint> seen)
-    {
-        Rank(candidates);
-        seen.Clear();
-        int count = 0;
-        for (int i = 0; i < candidates.Count; i++)
-        {
-            var candidate = candidates[i];
-            if (seen.Add(candidate.SiteId)) candidates[count++] = candidate;
-        }
-        candidates.RemoveRange(count, candidates.Count - count);
-    }
-
     /// <summary>Orders two candidates: nearest the impact point first, stable on ties.</summary>
     internal static int Compare(SiteCandidate a, SiteCandidate b)
     {
@@ -86,10 +72,11 @@ internal static class DefenseAssignment
 /// </summary>
 internal sealed class EngagementPlan
 {
-    internal const float StallSeconds = 5f;
-    // The engagement window widens while the preferred site has not launched.
-    internal const float SecondSiteSeconds = 1f;
-    internal const float AllSitesSeconds = 2f;
+    internal const float StallSeconds = 6f;
+    // The engagement window widens while the preferred site has not launched. The game re-scores
+    // its turrets every targetAssessmentInterval (2 s), so the steps match that cadence.
+    internal const float SecondSiteSeconds = 2f;
+    internal const float AllSitesSeconds = 4f;
     internal readonly List<uint> Ranked = new();
     private readonly HashSet<uint> used = new();
     private readonly HashSet<uint> stalled = new();
@@ -105,8 +92,11 @@ internal sealed class EngagementPlan
     internal int Stage { get; private set; }
     internal float Elapsed => Now - since;
 
-    /// <summary>Returns whether this site must hold off: another battery has priority right now.</summary>
+    /// <summary>Returns whether this site must hold off: another launcher has priority right now.</summary>
     internal bool Holds(uint site) => !Allows(site);
+
+    /// <summary>Returns whether this site is the preferred launcher for the threat.</summary>
+    internal bool IsPreferred(uint site) => Assigned.HasValue && Assigned.Value == site;
 
     /// <summary>Returns whether this site may engage the TBM on the current pass.</summary>
     /// <remarks>

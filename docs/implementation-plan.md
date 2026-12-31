@@ -116,32 +116,44 @@ from the site to the impact point (`DefenseAssignment`). The impact point is the
 defended asset's position, or the TBM's predicted impact from its velocity and
 `Kinematics.FallTime` when the target is unresolved.
 
-- Preferred assignment instead of an exclusive reservation: the closest fresh site
-  has priority first, so the nearest launcher answers a TBM, but the window widens
-  while it has not launched. A second ranked battery may join after one second, and
-  every eligible battery after two seconds (`EngagementPlan.SecondSiteSeconds` /
-  `AllSitesSeconds`). Any launch restarts the window, which is what keeps the
-  interceptor budget: a busy or stalled battery no longer delays the whole defence.
-  Once every candidate has fired, the closest may fire again up to the budget, which
-  keeps a single-site scenario double-tapping.
-- A site gets five simulation seconds to launch. Changing the assignment or the
-  number of in-flight interceptors restarts the timer. A timeout takes that site
-  out of consideration for at least five simulation seconds. Try all other sites
-  before retrying the oldest timeout. With no candidates, scoring
-  continues without a hold. Once the budget is spent, all qualifying sites hold.
-  Widening is logged as `widen tbm ...: allowed=<n> (<sites>) after <s>s`.
+- Preferred assignment instead of an exclusive reservation, per launcher (two trailers
+  sharing a fire control are separate candidates): the closest ready launcher has
+  priority first, the window widens to a second launcher after 2 s and to every
+  eligible launcher after 4 s (`EngagementPlan.SecondSiteSeconds` /
+  `AllSitesSeconds`, matched to the game's 2 s `targetAssessmentInterval`). Any launch
+  restarts the window, which keeps the interceptor budget. Once every candidate has
+  fired, the closest may fire again up to the budget, keeping a single-site scenario
+  double-tapping.
+- The preferred launcher's opportunity is replaced with a dominant score
+  (`DefenseInjection.PreferredScore`), so the game's own `Turret.ChooseTarget` and
+  fire-control scoring choose the designated TBM over nearer cheaper ones, and its
+  `ChooseTarget` is re-invoked immediately on assignment (`DefenseInjection.Nudge`).
+- Candidates must be able to fire and aim right now: station ammo above the reserve,
+  not reloading, a live non-stowed turret whose firing cones admit the TBM, plus the
+  existing range, impact-margin and vanilla-score checks. The reserve is also enforced
+  in `AnalyzeTarget`, so a turret never fires below it.
+- A launcher gets six simulation seconds to launch. Changing the assignment or the
+  number of in-flight interceptors restarts the timer. A timeout takes that launcher
+  out of consideration for at least six simulation seconds. Try all other launchers
+  before retrying the oldest timeout. With no candidates, scoring continues without a
+  hold. Once the budget is spent, all qualifying launchers hold. Widening is logged as
+  `widen tbm ...: allowed=<n> (<sites>) after <s>s`.
 - Launchers registered to one radar controller or subscribed to one salvo
   planner share an assignment and
   shot history. Their nearest ready launcher determines the rank. The game
   distributes the target among registered turrets. Other holds follow the
   station owner, falling back to the analyzer when the owner is unavailable.
 - Injection is three optional patches: `CombatAI.AnalyzeTarget` postfix zeroes the
-  opportunity for a TBM launcher outside the current window, `Turret.ChooseTarget`
-  prefix re-adds the eligible TBM to `potentialTargets` when the faction track is
-  fresh, and `FireControlTarget`'s constructor postfix caps `shotsRequired` to one
-  round per site per salvo. No patch fires anything; the game still shoots. Only the
-  preferred battery consumes one of the site's `MaxAssignmentsPerSite` slots; every
-  allowed battery has the threat re-added to its candidate list.
+  opportunity for a launcher outside the current window and dominates the preferred
+  one, `Turret.ChooseTarget` prefix re-adds the eligible TBM to `potentialTargets`
+  when the faction track is fresh and the station can fire, and `FireControlTarget`'s
+  constructor postfix caps `shotsRequired` to one round per site per salvo. No patch
+  fires anything; the game still shoots. Only the preferred launcher consumes one of
+  its `MaxAssignmentsPerSite` slots (per launcher, sticky while valid); every allowed
+  launcher has the threat re-added to its candidate list.
+- A wave as large as the ready launchers gets one interceptor per threat
+  (`DefensePolicy.WaveBudget`), and an unreliable price gets one, so ammunition is
+  spread over the wave instead of doubling up on one TBM.
 - The coordinator runs while `DryRun` is set too, so the diagnosis can log the
   assignment it would make without changing gameplay. Site lines carry
   `rank=<n>` (0 = closest to the impact) and `rank=<n>*` for the assigned site.

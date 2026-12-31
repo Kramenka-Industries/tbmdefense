@@ -14,31 +14,25 @@ internal static class DefenseChecks
         check(DefenseAssignment.Choose(one, null, null, 0, 2) == 10, "no previous shot or stall");
         check(DefenseAssignment.Choose(two, new HashSet<uint> { 10 }, null, 1, 2) == 20, "no previous stall");
 
-        var shared = new List<SiteCandidate> { new(90, 8, 2), new(20, 5, 3), new(90, 3, 6) };
-        DefenseAssignment.RankBatteries(shared, new());
-        check(shared.Count == 2 && shared[0].SiteId == 90 && shared[0].ImpactDistance == 3,
-            "a shared controller ranks once at its nearest ready launcher");
-        var battery = new EngagementPlan();
-        battery.Decide(shared, 0, 2);
-        check(!battery.Holds(90) && battery.Holds(20), "shared battery receives one turn");
-        battery.BeginPass();
-        battery.CountShot(90);
-        battery.Decide(shared, 1, 2);
-        check(battery.Assigned == 20, "shot from a shared battery advances to another controller");
+        // Every launcher is its own candidate: two trailers sharing a fire control rank separately.
+        var shared = new List<SiteCandidate> { new(91, 8, 2), new(20, 5, 3), new(90, 3, 6) };
+        DefenseAssignment.Rank(shared);
+        check(shared[0].SiteId == 90 && shared[1].SiteId == 20 && shared[2].SiteId == 91,
+            "launchers rank individually by distance to the impact");
 
         var pair = new EngagementPlan();
         pair.Decide(two, 0, 2);
-        check(pair.Decide(two, 5, 2) == 10 && pair.Assigned == 20, "second site takes over");
-        check(pair.Decide(two, 10, 2) == 20 && pair.Assigned == 10, "record second timeout before first retry");
-        check(pair.Decide(two, 15, 2) == 10 && pair.Assigned == 20, "both sites remain retryable");
+        check(pair.Decide(two, 6, 2) == 10 && pair.Assigned == 20, "second site takes over");
+        check(pair.Decide(two, 12, 2) == 20 && pair.Assigned == 10, "record second timeout before first retry");
+        check(pair.Decide(two, 18, 2) == 10 && pair.Assigned == 20, "both sites remain retryable");
 
         var three = new List<SiteCandidate>(two) { new(30, 3, 3) };
         var rotation = new EngagementPlan();
         rotation.Decide(three, 0, 2);
-        check(rotation.Decide(three, 5, 2) == 10 && rotation.Assigned == 20, "first timeout advances");
-        check(rotation.Decide(three, 10, 2) == 20 && rotation.Assigned == 30, "try third site before retrying first");
-        check(rotation.Decide(three, 15, 2) == 30 && rotation.Assigned == 10, "oldest timeout retries first");
-        check(rotation.Decide(three, 20, 2) == 10 && rotation.Assigned == 20, "retry rotation remains fair");
+        check(rotation.Decide(three, 6, 2) == 10 && rotation.Assigned == 20, "first timeout advances");
+        check(rotation.Decide(three, 12, 2) == 20 && rotation.Assigned == 30, "try third site before retrying first");
+        check(rotation.Decide(three, 18, 2) == 30 && rotation.Assigned == 10, "oldest timeout retries first");
+        check(rotation.Decide(three, 24, 2) == 10 && rotation.Assigned == 20, "retry rotation remains fair");
 
         var plan = new EngagementPlan();
         plan.Decide(new(), 0, 2);
@@ -51,68 +45,80 @@ internal static class DefenseChecks
         plan.Decide(one, 24, 2);
         plan.BeginPass();
         check(plan.Decide(one, 26, 2) == null && plan.Assigned == 10, "loss restarts the same site's timer");
-        check(plan.Decide(one, 31, 2) == 10 && !plan.Holds(10) && !plan.Holds(20), "all stalled releases holds");
-        plan.Decide(one, 36, 2);
+        check(plan.Decide(one, 32, 2) == 10 && !plan.Holds(10) && !plan.Holds(20), "all stalled releases holds");
+        plan.Decide(one, 38, 2);
         check(plan.Assigned == 10, "site can retry after cooldown");
-        check(plan.Decide(two, 41, 2) == 10 && plan.Assigned == 20, "stall hands off immediately");
+        check(plan.Decide(two, 44, 2) == 10 && plan.Assigned == 20, "stall hands off immediately");
         plan.BeginPass();
         plan.CountShot(20);
         plan.CountShot(null);
-        plan.Decide(new(), 42, 2);
+        plan.Decide(new(), 45, 2);
         check(plan.Spent && plan.Holds(10) && plan.Holds(20), "spent budget holds even without candidates");
         plan.BeginPass();
         plan.CountShot(10);
-        plan.Decide(two, 47, 2);
+        plan.Decide(two, 48, 2);
         check(plan.Assigned == 20 && !plan.Spent, "remaining shot favors a fresh site");
     }
 
     internal static void CheckPreferredAssignment(Action<bool, string> check)
     {
-        // Preferred assignment: the nearest battery has priority, and the window widens while it has
-        // not launched, so a busy battery cannot delay the whole defence. The budget still holds.
+        // Preferred assignment: the nearest launcher has priority, and the window widens while it
+        // has not launched (steps match the game's 2 s assessment interval). The budget still holds.
         var trio = new List<SiteCandidate> { new(10, 1, 1), new(20, 2, 2), new(30, 3, 3) };
         var plan = new EngagementPlan();
         plan.Decide(trio, 0f, 2);
         check(plan.Assigned == 10 && plan.Allows(10) && !plan.Allows(20) && !plan.Allows(30),
-            "only the nearest battery has priority at first");
+            "only the nearest launcher has priority at first");
+        check(plan.IsPreferred(10) && !plan.IsPreferred(20), "only the nearest launcher is preferred");
 
-        plan.Decide(trio, 0.75f, 2);
+        plan.Decide(trio, 1.9f, 2);
         check(plan.Stage == 0 && plan.Allows(10) && !plan.Allows(20),
-            "still exclusive after three quarters of a second");
-        plan.Decide(trio, 1f, 2);
-        check(plan.Stage == 1 && plan.Allows(10) && plan.Allows(20) && !plan.Allows(30),
-            "a second battery may join after one second without a launch");
+            "still exclusive inside the assessment interval");
         plan.Decide(trio, 2f, 2);
+        check(plan.Stage == 1 && plan.Allows(10) && plan.Allows(20) && !plan.Allows(30),
+            "a second launcher may join after one assessment interval without a launch");
+        plan.Decide(trio, 4f, 2);
         check(plan.Stage == 2 && plan.Allows(10) && plan.Allows(20) && plan.Allows(30),
-            "every eligible battery may join after two seconds");
+            "every eligible launcher may join after two assessment intervals");
 
-        // A launch restarts the priority window and moves the preference to the next untried site.
+        // A launch restarts the priority window and moves the preference to the next untried launcher.
         plan.BeginPass();
         plan.CountShot(10);
-        plan.Decide(trio, 2.1f, 2);
+        plan.Decide(trio, 4.1f, 2);
         check(plan.Assigned == 20 && plan.Allows(20) && !plan.Allows(10) && !plan.Allows(30),
-            "a launch restarts the window and prefers the next site");
+            "a launch restarts the window and prefers the next launcher");
 
-        // The spent budget still holds every battery: two interceptors in flight at a budget of two.
+        // The spent budget still holds every launcher.
         plan.BeginPass();
         plan.CountShot(10);
         plan.CountShot(20);
         plan.Decide(trio, 9f, 2);
         check(plan.Spent && !plan.Allows(10) && !plan.Allows(20) && !plan.Allows(30),
-            "the spent budget holds every battery");
+            "the spent budget holds every launcher");
 
-        // A stalled battery is never allowed even when the window is fully open.
+        // A stalled launcher is never allowed even when the window is fully open.
         var stalled = new EngagementPlan();
         stalled.Decide(trio, 0f, 3);
-        stalled.Decide(trio, 5f, 3);
-        check(!stalled.Allows(10) || stalled.Assigned != 10, "a stalled battery leaves the rotation");
+        stalled.Decide(trio, 6f, 3);
+        check(stalled.Assigned == 20 && !stalled.Allows(10),
+            "a stalled launcher leaves the rotation");
 
-        // A lone battery still engages immediately and its escalation stage stays at zero.
+        // A lone launcher still engages immediately and its escalation stage stays at zero.
         var lone = new EngagementPlan();
         lone.Decide(new List<SiteCandidate> { new(10, 1, 1) }, 0f, 2);
-        check(lone.Allows(10), "a lone battery engages at once");
-        lone.Decide(new List<SiteCandidate> { new(10, 1, 1) }, 2f, 2);
-        check(lone.Allows(10) && lone.Stage == 2, "a lone battery is never blocked by the window");
+        check(lone.Allows(10), "a lone launcher engages at once");
+        lone.Decide(new List<SiteCandidate> { new(10, 1, 1) }, 4f, 2);
+        check(lone.Allows(10) && lone.Stage == 2, "a lone launcher is never blocked by the window");
+
+        // Wave-aware budget: a wave as large as the launchers gets one shot per threat.
+        check(DefensePolicy.WaveBudget(10, 10, 2, 3, 900f, true, true, 500f) == 1,
+            "a wave as large as the launchers spreads one interceptor per threat");
+        check(DefensePolicy.WaveBudget(3, 10, 2, 3, 900f, true, true, 500f) == 3,
+            "a small wave keeps the high-value escalation");
+        check(DefensePolicy.WaveBudget(3, 10, 2, 3, 30f, false, true, 500f) == 2,
+            "a small wave keeps the base budget");
+        check(DefensePolicy.WaveBudget(2, 10, 2, 3, 900f, true, false, 500f) == 1,
+            "an unreliable price gets one interceptor even in a small wave");
     }
 
     internal static void CheckHooks(Action<bool, string> check)

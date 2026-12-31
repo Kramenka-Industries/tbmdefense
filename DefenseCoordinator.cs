@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -29,8 +30,7 @@ internal static class DefenseCoordinator
     private static readonly Dictionary<uint, EngagementPlan> plans = new();
     private static readonly Dictionary<uint, int> assignments = new();
     private static readonly Dictionary<uint, List<uint>> eligibleBySite = new();
-    private static readonly Dictionary<uint, uint> batteries = new();
-    private static readonly HashSet<uint> rankedBatteries = new();
+    private static readonly Dictionary<uint, uint> preferredBySite = new();
     private static readonly List<uint> stale = new();
     private static float launcherMinRange;
 
@@ -44,10 +44,9 @@ internal static class DefenseCoordinator
         order.Clear();
         threatsById.Clear();
         assignments.Clear();
-        rankedBatteries.Clear();
+        preferredBySite.Clear();
         active.Clear();
         suppressed.Clear();
-        batteries.Clear();
         plans.Clear();
         eligibleBySite.Clear();
         stale.Clear();
@@ -75,7 +74,7 @@ internal static class DefenseCoordinator
         foreach (var missile in interceptors)
         {
             if (plans.TryGetValue(missile.targetID.Id, out var plan))
-                plan.CountShot(missile.ownerID.IsValid ? Battery(missile.ownerID.Id) : null);
+                plan.CountShot(missile.ownerID.IsValid ? missile.ownerID.Id : null);
             DefenseOutcomes.OnInterceptor(missile, missile.targetID.Id, now);
         }
         // Limited ammunition goes at the warhead that costs most: price each threat at its impact
@@ -108,10 +107,12 @@ internal static class DefenseCoordinator
         }
         DefensePolicy.RankThreats(order);
         assignments.Clear();
+        preferredBySite.Clear();
+        int readyLaunchers = CountReadyLaunchers();
         foreach (var candidate in order)
         {
             if (!threatsById.TryGetValue(candidate.Id, out var threat) || threat == null) continue;
-            try { Decide(threat, now, candidate.Loss); }
+            try { Decide(threat, now, candidate.Loss, order.Count, readyLaunchers); }
             catch (System.Exception error)
             {
                 plans.Remove(candidate.Id);
@@ -124,26 +125,32 @@ internal static class DefenseCoordinator
         foreach (uint id in stale) eligibleBySite.Remove(id);
     }
 
-    private static uint Battery(uint site) => batteries.TryGetValue(site, out uint controller) ? controller : site;
-
-    /// <summary>Returns whether this site must hold off: another battery has priority right now.</summary>
+    /// <summary>Returns whether this launcher must hold off: another launcher has priority right now.</summary>
     internal static bool Blocks(uint threat, uint site) =>
-        plans.TryGetValue(threat, out var plan) && plan.Holds(Battery(site));
+        plans.TryGetValue(threat, out var plan) && plan.Holds(site);
+
+    /// <summary>Returns whether this launcher is the preferred one for the threat.</summary>
+    internal static bool Preferred(uint threat, uint site) =>
+        plans.TryGetValue(threat, out var plan) && plan.IsPreferred(site);
 
     internal static bool AssignedTo(uint threat, uint site) =>
-        plans.TryGetValue(threat, out var plan) && plan.Assigned == Battery(site);
+        plans.TryGetValue(threat, out var plan) && plan.Assigned == site;
 
-    /// <summary>Returns the threat ids currently assigned to this site, empty when none.</summary>
+    /// <summary>Returns the threat ids this launcher is preferred for, empty when none.</summary>
     internal static List<uint> EligibleThreatsFor(uint siteId) =>
-        eligibleBySite.TryGetValue(Battery(siteId), out var list) ? list : EmptyThreats;
+        eligibleBySite.TryGetValue(siteId, out var list) ? list : EmptyThreats;
 
     private static readonly List<uint> EmptyThreats = new();
+
+    /// <summary>Returns the preferred threat for this launcher, or 0 when it holds no preference.</summary>
+    internal static uint PreferredThreatFor(uint siteId) =>
+        preferredBySite.TryGetValue(siteId, out var threat) ? threat : 0u;
 
     /// <summary>Returns this site's rank in the TBM's impact-distance order, or -1 when not a candidate.</summary>
     internal static int RankOf(uint threatId, uint siteId)
     {
         if (!plans.TryGetValue(threatId, out var plan)) return -1;
-        return plan.Ranked.IndexOf(Battery(siteId));
+        return plan.Ranked.IndexOf(siteId);
     }
 
     private static void Collect()
@@ -151,7 +158,6 @@ internal static class DefenseCoordinator
         Threats.Clear();
         Sites.Clear();
         active.Clear();
-        batteries.Clear();
         interceptors.Clear();
         foreach (var unit in UnitRegistry.allUnits)
         {
@@ -175,34 +181,12 @@ internal static class DefenseCoordinator
             return;
         }
         Sites.RemoveAll(site => site.NetworkHQ == null || !HasLauncher(site));
-        foreach (var site in Sites) RegisterBattery(site);
         Sites.Sort((a, b) => a.persistentID.Id.CompareTo(b.persistentID.Id));
         Threats.Sort((a, b) => a.persistentID.Id.CompareTo(b.persistentID.Id));
     }
 
-    // DistributeTurretTargets scores the entire battery with the last registered station.
-    // HQTargetAssessment instead scores the first subscribed station for the whole salvo.
-    private static void RegisterBattery(Unit site)
-    {
-        foreach (var station in site.weaponStations)
-        {
-            if (!DefenseCatalogue.IsTbmLauncher(station?.WeaponInfo, launcherMinRange) || station.Turrets == null) continue;
-            foreach (var turret in station.Turrets)
-            {
-                if (turret == null || HookTargets.TurretController?.GetValue(turret) is not FireControl control || control == null) continue;
-                bool registered = HookTargets.RegisteredTurrets?.GetValue(control) is List<Turret> members && members.Contains(turret);
-                if (!registered)
-                {
-                    var stations = HookTargets.SubscribedWeaponStations?.GetValue(control) as List<WeaponStation>;
-                    if (stations == null || !stations.Contains(station)) continue;
-                }
-                if (HookTargets.AttachedUnit?.GetValue(control) is not Unit owner || owner == null) continue;
-                batteries[site.persistentID.Id] = owner.persistentID.Id;
-                return;
-            }
-        }
-    }
-
+    // A launcher is its own engagement identity: two trailers sharing a fire control are separate
+    // launchers, so a wave can be covered by more than one of them.
     private static bool HasLauncher(Unit unit)
     {
         if (unit.weaponStations == null) return false;
@@ -213,7 +197,28 @@ internal static class DefenseCoordinator
         return false;
     }
 
-    private static void Decide(Missile threat, float now, float loss)
+    /// <summary>Counts the launchers that currently have a ready, in-reserve, aimable TBM station.</summary>
+    private static int CountReadyLaunchers()
+    {
+        int ready = 0;
+        foreach (var site in Sites)
+        {
+            if (HasReadyStation(site)) ready++;
+        }
+        return ready;
+    }
+
+    private static bool HasReadyStation(Unit site)
+    {
+        if (site.weaponStations == null) return false;
+        foreach (var station in site.weaponStations)
+        {
+            if (DefenseInjection.CanFire(station, launcherMinRange)) return true;
+        }
+        return false;
+    }
+
+    private static void Decide(Missile threat, float now, float loss, int waveSize, int readyLaunchers)
     {
         uint id = threat.persistentID.Id;
         threat.targetID.TryGetUnit(out var victim);
@@ -221,26 +226,32 @@ internal static class DefenseCoordinator
         var position = threat.GlobalPosition();
         DefenseValuation.TryGetPrice(threat, out var price);
         bool reliable = DefenseValuation.IsReliable(price);
-        // An unreliable price keeps the baseline redundancy budget available.
-        int budget = DefensePolicy.BudgetFor(
+        // A wave as large as the launchers gets one shot per threat instead of doubling up.
+        int budget = DefensePolicy.WaveBudget(waveSize, readyLaunchers,
             TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat,
             loss, price.Nuclear, reliable, TbmDefensePlugin.HighValueLoss);
 
+        plans.TryGetValue(id, out var plan);
+        uint keep = plan?.Assigned ?? 0u;
         candidates.Clear();
         foreach (var site in Sites)
         {
             if (site.NetworkHQ == null || threat.NetworkHQ == null || site.NetworkHQ.faction == threat.NetworkHQ.faction) continue;
             float threatDistance = FastMath.Distance(site.GlobalPosition(), position);
             float impactDistance = FastMath.Distance(site.GlobalPosition(), impact);
-            uint battery = Battery(site.persistentID.Id);
-            assignments.TryGetValue(battery, out int assigned);
-            if (!DefensePolicy.WithinSiteCapacity(assigned, TbmDefensePlugin.MaxAssignmentsPerSite)) continue;
+            // Capacity is per launcher; the current preferred launcher keeps its slot while valid.
+            assignments.TryGetValue(site.persistentID.Id, out int assigned);
+            if (assigned >= Math.Max(TbmDefensePlugin.MaxAssignmentsPerSite, 1) && site.persistentID.Id != keep) continue;
             if (!CanEngage(site, threat, threatDistance, impactDistance)) continue;
-            candidates.Add(new SiteCandidate(battery, impactDistance, threatDistance));
+            candidates.Add(new SiteCandidate(site.persistentID.Id, impactDistance, threatDistance));
         }
-        DefenseAssignment.RankBatteries(candidates, rankedBatteries);
+        DefenseAssignment.Rank(candidates);
 
-        var plan = plans[id];
+        if (plan == null)
+        {
+            plan = new EngagementPlan();
+            plans[id] = plan;
+        }
         var previous = plan.Assigned;
         bool spent = plan.Spent;
         int stageBefore = plan.Stage;
@@ -252,8 +263,8 @@ internal static class DefenseCoordinator
         if (plan.Stage > stageBefore && plan.Stage > 0)
             LogWidening(threat, plan, candidates);
 
-        // Every allowed battery gets the threat re-added to its candidate list; only the preferred
-        // battery consumes one of the site's outstanding assignment slots.
+        // Every allowed launcher gets the threat re-added to its candidate list; only the preferred
+        // launcher consumes one of its assignment slots and gets an immediate re-assessment.
         foreach (var candidate in candidates)
         {
             if (!plan.Allows(candidate.SiteId)) continue;
@@ -264,6 +275,8 @@ internal static class DefenseCoordinator
         {
             assignments.TryGetValue(chosen, out int assigned);
             assignments[chosen] = assigned + 1;
+            preferredBySite[chosen] = id;
+            if (previous != chosen) DefenseInjection.Nudge(chosen, id);
         }
     }
 
@@ -291,14 +304,27 @@ internal static class DefenseCoordinator
         {
             var info = station?.WeaponInfo;
             if (!DefenseCatalogue.IsTbmLauncher(info, launcherMinRange)) continue;
-            if (station.Ammo <= 0 || station.Reloading || station.Turrets == null || station.Turrets.Count == 0) continue;
-            // Never fire below the configured ammunition reserve.
-            if (!DefensePolicy.HasAmmoReserve(station.Ammo, station.FullAmmo, TbmDefensePlugin.ReserveAmmoFraction)) continue;
+            if (!DefenseInjection.CanFire(station, launcherMinRange)) continue;
             float range = info.targetRequirements.maxRange;
             if (distance >= range) continue;
             // Must still have margin while the TBM is above the defended asset.
             if (!DefensePolicy.WithinImpactRange(impactDistance, range)) continue;
+            // A launcher whose turrets cannot aim at the TBM right now is not a candidate: reserving
+            // the shot there only stalls the defence.
+            if (!CanAim(station, threat)) continue;
             if (DefenseInjection.ScoreWithoutHold(station, site, track, out _) > 0f) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Returns whether any live turret of this station may bear on the TBM right now.</summary>
+    private static bool CanAim(WeaponStation station, Missile threat)
+    {
+        var turrets = station.Turrets;
+        if (turrets == null || turrets.Count == 0) return false;
+        foreach (var turret in turrets)
+        {
+            if (DefenseInjection.TurretCanAim(turret, threat)) return true;
         }
         return false;
     }

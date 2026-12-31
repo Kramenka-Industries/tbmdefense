@@ -58,6 +58,21 @@ internal static class DefensePolicy
     }
 
     /// <summary>
+    /// Returns the interceptors wanted for a threat in the context of a wave: when the wave is as
+    /// large as the ready launchers (or the price is unreliable), every threat gets one interceptor
+    /// so the limited ammunition is spread over the whole wave instead of doubling up on one TBM.
+    /// </summary>
+    internal static int WaveBudget(int threats, int readyLaunchers, int perThreat, int maxPerThreat,
+        float expectedLoss, bool nuclear, bool reliable, float highValueLoss)
+    {
+        int budget = BudgetFor(perThreat, maxPerThreat, expectedLoss, nuclear, reliable, highValueLoss);
+        if (budget <= 1) return budget;
+        if (!reliable) return 1;
+        if (threats >= Math.Max(readyLaunchers, 1)) return 1;
+        return budget;
+    }
+
+    /// <summary>
     /// Returns the interceptors wanted for a threat given the reliability of its price: an
     /// unreliable price keeps the baseline budget, a reliable one escalates on high value or nuclear.
     /// </summary>
