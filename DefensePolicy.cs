@@ -45,6 +45,35 @@ internal static class DefensePolicy
     /// <summary>Returns whether this TBM is worth intercepting at all; empty ground is left to vanilla.</summary>
     internal static bool ShouldDefend(float expectedLoss, float minExpectedLoss) => expectedLoss >= minExpectedLoss;
 
+    /// <summary>
+    /// Returns whether the mod should defend a threat. A nuclear warhead is always defended, and an
+    /// unreliable price (blast valuation fell back to the aimed-at value or priced nothing) never
+    /// suppresses; only a reliable, non-nuclear threat below the floor keeps vanilla single shot.
+    /// </summary>
+    internal static bool IsDefendable(float expectedLoss, bool nuclear, bool reliable, float minExpectedLoss)
+    {
+        if (nuclear) return true;
+        if (!reliable) return true;
+        return ShouldDefend(expectedLoss, minExpectedLoss);
+    }
+
+    /// <summary>
+    /// Returns the interceptors wanted for a threat given the reliability of its price: an
+    /// unreliable price keeps the baseline budget, a reliable one escalates on high value or nuclear.
+    /// </summary>
+    internal static int BudgetFor(int perThreat, int maxPerThreat, float expectedLoss, bool nuclear,
+        bool reliable, float highValueLoss)
+    {
+        if (!reliable)
+        {
+            int baseBudget = TbmBudget(perThreat, maxPerThreat);
+            int baseCap = Math.Max(maxPerThreat, 1);
+            // A nuclear warhead still earns its extra interceptor; its yield is known without pricing.
+            return nuclear && baseBudget < baseCap ? baseBudget + 1 : baseBudget;
+        }
+        return DesiredInterceptors(perThreat, maxPerThreat, expectedLoss, nuclear, highValueLoss);
+    }
+
     /// <summary>Returns whether a station may fire without dropping below its ammunition reserve.</summary>
     internal static bool HasAmmoReserve(int ammo, int fullAmmo, float reserveFraction)
     {
@@ -104,6 +133,13 @@ internal static class DefensePolicy
     /// </summary>
     internal static float EffectiveVetoValue(float expectedLoss, float assetValue) =>
         Math.Max(expectedLoss, Math.Max(assetValue, 0f));
+
+    /// <summary>
+    /// Converts a global impact point into the scene frame the floating origin keeps transforms in
+    /// (Datum.originPosition), so distances and Physics.Linecast compare like with like.
+    /// </summary>
+    internal static Vector3 ToLocal(GlobalPosition global, Vector3 originPosition) =>
+        new Vector3(global.x + originPosition.x, global.y + originPosition.y, global.z + originPosition.z);
 
     /// <summary>
     /// Returns the launch aim point led to where the target will be after the warhead's fall time,

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using UnityEngine;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("DefenseTests")]
 
@@ -26,6 +27,7 @@ internal static class HookTargets
         yield return ("FireControlTarget..ctor", FireControlTargetCtor());
         yield return ("BallisticMissileGuidance.Initialize", BallisticMissileInitialize());
         yield return ("Missile.InterceptPriority", InterceptPriority());
+        yield return ("Missile.Detonate", Detonate());
         yield return ("ShipAI.AssessHQTargets", Find(typeof(ShipAI), "AssessHQTargets", AnyInstance));
         yield return ("Encyclopedia.AfterLoad", Find(typeof(Encyclopedia), "AfterLoad", AnyInstance));
     }
@@ -68,6 +70,10 @@ internal static class HookTargets
     /// <summary>Returns Missile.InterceptPriority, whose value veto the valuation feeds.</summary>
     internal static MethodInfo InterceptPriority() =>
         Find(typeof(Missile), "InterceptPriority", AnyInstance, typeof(Unit), typeof(float), typeof(float));
+
+    /// <summary>Returns Missile.Detonate, which marks an impact as opposed to an interception.</summary>
+    internal static MethodInfo Detonate() =>
+        Find(typeof(Missile), "Detonate", AnyInstance, typeof(Vector3), typeof(bool), typeof(bool));
 
     internal static readonly FieldInfo TurretController = FindField(typeof(Turret), "fireControl");
     internal static readonly FieldInfo RegisteredTurrets = FindField(typeof(FireControl), "turrets");

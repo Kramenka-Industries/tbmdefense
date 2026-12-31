@@ -209,6 +209,8 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
             typeof(DefenseValuationHook), prefix: null, postfix: nameof(DefenseValuationHook.AfterInitialize));
         PatchOptional("Missile.InterceptPriority", HookTargets.InterceptPriority(),
             typeof(DefenseValuationHook), prefix: nameof(DefenseValuationHook.BeforeInterceptPriority), postfix: null);
+        PatchOptional("Missile.Detonate", HookTargets.Detonate(),
+            typeof(DefenseValuationHook), prefix: null, postfix: nameof(DefenseValuationHook.AfterDetonate));
     }
 
     /// <summary>Installs one optional patch; a missing target or failure degrades to vanilla with a warning.</summary>
@@ -253,6 +255,7 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         nextPass = 0f;
         DefenseCoordinator.Reset();
         DefenseValuation.Reset();
+        DefenseOutcomes.Reset();
         TbmDiagnostics.Reset();
     }
 

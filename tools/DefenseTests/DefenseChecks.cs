@@ -94,6 +94,7 @@ internal static class DefenseChecks
         check(HookTargets.SeekerMissile.FieldType == typeof(Missile), "seeker missile type");
         check(HookTargets.PartCritical.FieldType == typeof(bool), "critical part flag type");
         check(HookTargets.GuidanceMaxTargetSpeed.FieldType == typeof(float), "guidance lead clamp type");
+        Binding(HookTargets.Detonate(), typeof(DefenseValuationHook), nameof(DefenseValuationHook.AfterDetonate));
         check(HookTargets.RegisteredTurrets.FieldType == typeof(List<Turret>), "registered turret list type");
         check(HookTargets.ShotsRequired.FieldType == typeof(float), "salvo count is a float");
         check(HookTargets.SubscribedWeaponStations.FieldType == typeof(List<WeaponStation>), "station list type");
@@ -153,6 +154,12 @@ internal static class DefenseChecks
         check(DefensePolicy.EffectiveVetoValue(0f, 0f) == 0f, "unpriced empty ground stays zero");
         check(DefensePolicy.EffectiveVetoValue(-5f, 60f) == 60f, "negative loss falls back to the asset value");
 
+        // Global impact points are converted into the scene frame before measuring against transforms
+        // and Physics.Linecast, because the floating origin shifts the scene away from global zero.
+        var shifted = DefensePolicy.ToLocal(new GlobalPosition(1000f, 200f, -3000f), new Vector3(20000f, 50f, -15000f));
+        check(Math.Abs(shifted.x - 21000f) < 0.01f && Math.Abs(shifted.y - 250f) < 0.01f &&
+            Math.Abs(shifted.z + 18000f) < 0.01f, "global impact converts into the floating-origin scene frame");
+
         // The launch aim point is led to the target's predicted intercept point, clamped like the game.
         var aim = new GlobalPosition(0f, 1000f, 0f);
         var led = DefensePolicy.LeadAimPoint(aim, new Vector3(10f, 0f, 0f), 20f, 20f);
@@ -164,6 +171,29 @@ internal static class DefenseChecks
         check(noFall.Equals(aim), "an invalid fall time leaves the aim point unchanged");
         var zeroFall = DefensePolicy.LeadAimPoint(aim, new Vector3(10f, 0f, 0f), 20f, 0f);
         check(zeroFall.Equals(aim), "a zero fall time leaves the aim point unchanged");
+
+        // A nuclear warhead or an unreliable price is never suppressed; vanilla applies only to a
+        // reliable, non-nuclear threat below the floor.
+        check(DefensePolicy.IsDefendable(0f, nuclear: true, reliable: true, minExpectedLoss: 20f),
+            "a nuclear warhead is defended even at zero loss");
+        check(DefensePolicy.IsDefendable(0f, nuclear: false, reliable: false, minExpectedLoss: 20f),
+            "an unreliable price never suppresses");
+        check(DefensePolicy.IsDefendable(25f, nuclear: false, reliable: true, minExpectedLoss: 20f),
+            "a reliable loss above the floor is defended");
+        check(!DefensePolicy.IsDefendable(5f, nuclear: false, reliable: true, minExpectedLoss: 20f),
+            "a reliable non-nuclear loss below the floor is left to vanilla");
+
+        // An unreliable price keeps the baseline redundancy budget available.
+        check(DefensePolicy.BudgetFor(2, 3, 900f, nuclear: false, reliable: false, highValueLoss: 500f) == 2,
+            "an unreliable price keeps the base budget instead of escalating");
+        check(DefensePolicy.BudgetFor(2, 3, 0f, nuclear: true, reliable: false, highValueLoss: 500f) == 3,
+            "a nuclear warhead still gets its extra interceptor without a reliable price");
+        check(DefensePolicy.BudgetFor(2, 2, 0f, nuclear: true, reliable: false, highValueLoss: 500f) == 2,
+            "the cap still applies when unreliable");
+        check(DefensePolicy.BudgetFor(2, 3, 900f, nuclear: false, reliable: true, highValueLoss: 500f) == 3,
+            "a reliable high-value loss escalates");
+        check(DefensePolicy.BudgetFor(2, 3, 30f, nuclear: false, reliable: true, highValueLoss: 500f) == 2,
+            "a reliable ordinary loss keeps the base budget");
 
         // A released plan no longer holds any site, so vanilla targeting applies again.
         var plan = new EngagementPlan();

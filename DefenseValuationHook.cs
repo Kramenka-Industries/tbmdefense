@@ -30,7 +30,7 @@ internal static class DefenseValuationHook
         {
             var missile = HookTargets.SeekerMissile?.GetValue(__instance) as Missile;
             if (missile == null || HookTargets.KnownPos?.GetValue(__instance) is not GlobalPosition knownPos) return;
-            DefenseValuation.PriceAtLaunch(missile, LeadPoint(__instance, missile, knownPos));
+            DefenseValuation.PriceAtLaunch(missile, LeadPoint(__instance, missile, knownPos), Time.timeSinceLevelLoad);
         }
         catch (Exception error)
         {
@@ -53,6 +53,21 @@ internal static class DefenseValuationHook
         float verticalVelocity = missileBody != null ? missileBody.linearVelocity.y : 0f;
         float fall = Kinematics.FallTime(missile.GlobalPosition().y - knownPos.y, verticalVelocity);
         return DefensePolicy.LeadAimPoint(knownPos, body.linearVelocity, maxSpeed, fall);
+    }
+
+    /// <summary>Postfix on Missile.Detonate: records an impact so the outcome is not counted as a kill.</summary>
+    internal static void AfterDetonate(Missile __instance)
+    {
+        if (!TbmDefensePlugin.ServerActive() || __instance == null) return;
+        try
+        {
+            if (!DefenseRedundancy.IsIncomingTbm(__instance)) return;
+            DefenseOutcomes.OnDetonate(__instance, __instance.IsArmed());
+        }
+        catch (Exception error)
+        {
+            DefenseLog.WarnOnce(error);
+        }
     }
 
     /// <summary>

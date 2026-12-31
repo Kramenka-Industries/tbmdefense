@@ -36,9 +36,11 @@ internal static class DefenseRedundancy
             float vanilla = __result;
             if (DefenseValuation.TryGetPrice(target, out var price))
             {
-                __result = DefensePolicy.AttacksNeededForThreat(vanilla,
+                // An unreliable price keeps the baseline budget instead of escalating.
+                int budget = DefensePolicy.BudgetFor(
                     TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat,
-                    price.Loss, price.Nuclear, TbmDefensePlugin.HighValueLoss);
+                    price.Loss, price.Nuclear, DefenseValuation.IsReliable(price), TbmDefensePlugin.HighValueLoss);
+                __result = Math.Max(vanilla, budget);
             }
             else
             {

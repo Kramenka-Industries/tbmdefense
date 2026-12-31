@@ -60,6 +60,7 @@ internal static class DefenseCoordinator
             if (!active.Contains(id)) stale.Add(id);
         foreach (uint id in stale) plans.Remove(id);
         DefenseValuation.Prune(active);
+        DefenseOutcomes.Prune(active, now);
         suppressed.RemoveWhere(id => !active.Contains(id));
         if (Threats.Count == 0)
         {
@@ -73,6 +74,7 @@ internal static class DefenseCoordinator
         {
             if (plans.TryGetValue(missile.targetID.Id, out var plan))
                 plan.CountShot(missile.ownerID.IsValid ? Battery(missile.ownerID.Id) : null);
+            DefenseOutcomes.OnInterceptor(missile, missile.targetID.Id, now);
         }
         // Limited ammunition goes at the warhead that costs most: price each threat at its impact
         // point, leave the ones below the floor to vanilla, then decide in descending expected loss.
@@ -84,19 +86,23 @@ internal static class DefenseCoordinator
             threatsById[id] = threat;
             threat.targetID.TryGetUnit(out var victim);
             DefenseValuation.Refresh(threat, ImpactPoint(threat, victim), now);
-            // An unpriced threat (for example after a failed valuation) is defended with the
-            // plain budget; only a priced loss below the floor is left to vanilla.
-            if (DefenseValuation.TryGetPrice(threat, out var price) &&
-                !DefensePolicy.ShouldDefend(price.Loss, TbmDefensePlugin.MinExpectedLoss))
+            DefenseValuation.TryGetPrice(threat, out var price);
+            DefenseOutcomes.Observe(threat, null, now);
+            bool reliable = DefenseValuation.IsReliable(price);
+            // A nuclear warhead or an unreliable price is never suppressed: only a reliable,
+            // non-nuclear threat below the floor keeps vanilla single-shot behaviour.
+            if (!DefensePolicy.IsDefendable(price.Loss, price.Nuclear, reliable, TbmDefensePlugin.MinExpectedLoss))
             {
                 if (plans.TryGetValue(id, out var released)) released.Release();
                 if (suppressed.Add(id))
-                    DefenseLog.Info?.Invoke($"suppress tbm {Label(threat)}: loss={price.Loss:F0} < " +
+                    DefenseLog.Info?.Invoke($"suppress tbm {Label(threat)}: reliable loss={price.Loss:F0} < " +
                         $"MinExpectedLoss={TbmDefensePlugin.MinExpectedLoss:F0}, left to vanilla");
                 continue;
             }
-            suppressed.Remove(id);
-            order.Add(new ThreatCandidate(id, price.Loss));
+            if (suppressed.Remove(id))
+                DefenseLog.Info?.Invoke($"defend tbm {Label(threat)}: loss={price.Loss:F0} reliable={reliable} " +
+                    $"nuclear={price.Nuclear}, no longer suppressed");
+            order.Add(new ThreatCandidate(id, reliable ? price.Loss : 0f));
         }
         DefensePolicy.RankThreats(order);
         assignments.Clear();
@@ -211,9 +217,11 @@ internal static class DefenseCoordinator
         GlobalPosition impact = ImpactPoint(threat, victim);
         var position = threat.GlobalPosition();
         DefenseValuation.TryGetPrice(threat, out var price);
-        int budget = DefensePolicy.DesiredInterceptors(
+        bool reliable = DefenseValuation.IsReliable(price);
+        // An unreliable price keeps the baseline redundancy budget available.
+        int budget = DefensePolicy.BudgetFor(
             TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat,
-            loss, price.Nuclear, TbmDefensePlugin.HighValueLoss);
+            loss, price.Nuclear, reliable, TbmDefensePlugin.HighValueLoss);
 
         candidates.Clear();
         foreach (var site in Sites)
@@ -236,7 +244,7 @@ internal static class DefenseCoordinator
         if (stalled.HasValue)
             DefenseLog.Info?.Invoke($"stall tbm {Label(threat)}: {SiteLabel(stalled.Value)} no launch after {EngagementPlan.StallSeconds:F0}s");
         if (previous != plan.Assigned || spent != plan.Spent)
-            LogAssignment(threat, plan, budget, victim, loss, price.Nuclear);
+            LogAssignment(threat, plan, budget, victim, reliable ? loss : price.Loss, price.Nuclear, reliable);
         if (plan.Assigned is uint chosen)
         {
             assignments.TryGetValue(chosen, out int assigned);
@@ -280,7 +288,8 @@ internal static class DefenseCoordinator
         return new GlobalPosition(position.x + velocity.x * fall, 0f, position.z + velocity.z * fall);
     }
 
-    private static void LogAssignment(Missile threat, EngagementPlan plan, int budget, Unit victim, float loss, bool nuclear)
+    private static void LogAssignment(Missile threat, EngagementPlan plan, int budget, Unit victim,
+        float loss, bool nuclear, bool reliable)
     {
         if (DefenseLog.Info == null) return;
         var prefix = TbmDefensePlugin.DefenseActive ? "" : "(dry-run) ";
@@ -288,14 +297,14 @@ internal static class DefenseCoordinator
         if (plan.Assigned is not uint chosen)
         {
             DefenseLog.Info?.Invoke($"{prefix}assign tbm {Label(threat)}: {(plan.Spent ? "budget spent" : "no assignment")} " +
-                $"(committed={committed}/{budget}, loss={loss:F0}, nuclear={nuclear})");
+                $"(committed={committed}/{budget}, loss={loss:F0}, reliable={reliable}, nuclear={nuclear})");
             return;
         }
         int rank = plan.Ranked.IndexOf(chosen);
         float impactDistance = rank >= 0 && rank < candidates.Count ? candidates[rank].ImpactDistance : 0f;
         DefenseLog.Info?.Invoke($"{prefix}assign tbm {Label(threat)}: {SiteLabel(chosen)} " +
             $"rank={rank} impactDist={impactDistance:F0} target={(victim == null ? "none" : Label(victim))} " +
-            $"committed={committed}/{budget} loss={loss:F0} nuclear={nuclear}");
+            $"committed={committed}/{budget} loss={loss:F0} reliable={reliable} nuclear={nuclear}");
     }
 
     internal static string Label(Unit unit) =>

@@ -47,16 +47,25 @@ redundancy, expected-loss policy and ordered assignments.
   holds all qualifying sites. Look for `price tbm`, `assign tbm`, `rank=<n>*` and
   `why=coordinator`. Dry runs use the game's unmodified scores, so predictions can
   differ from live play.
-- expected-loss policy: a threat at or above `HighValueLoss` or with a nuclear warhead
-  gets one more interceptor up to the cap; a threat below `MinExpectedLoss` (empty
-  ground) keeps vanilla single-shot behaviour and logs `suppress tbm`; a station never
-  fires below `ReserveAmmoFraction` of `FullAmmo`; a site holds at most
-  `MaxAssignmentsPerSite` assignments and must be within `0.7 * maxRange` of the impact
-  point. `Missile.InterceptPriority`'s value veto weighs `max(expected loss, aimed-at
-  value)`, so the expected loss can only make the veto more permissive than vanilla: a
-  zero price never stops every launcher. A zero price is re-tried at most once a second
-  as the target moves, and the launch aim point is led to the predicted intercept point.
-  `IncludeShips` gates whether ships count as launcher sites.
+- expected-loss policy: a threat at or above `HighValueLoss` gets one more interceptor
+  up to the cap; a nuclear warhead always gets the extra interceptor and is never
+  suppressed; a reliable, non-nuclear threat below `MinExpectedLoss` (empty ground)
+  keeps vanilla single-shot behaviour and logs `suppress tbm` (and `defend tbm` when it
+  recovers). When the blast valuation fails it falls back to the aimed-at asset's own
+  value, and that unreliable price keeps the baseline redundancy budget instead of
+  escalating. A station never fires below `ReserveAmmoFraction` of `FullAmmo`; a site
+  holds at most `MaxAssignmentsPerSite` assignments and must be within `0.7 * maxRange`
+  of the impact point. `Missile.InterceptPriority`'s value veto weighs `max(expected
+  loss, aimed-at value)`, so the expected loss can only make the veto more permissive
+  than vanilla: a zero price never stops every launcher. The launch aim point is led to
+  the predicted intercept point, the impact point is converted into the floating-origin
+  scene frame before distances and linecasts, and a failed price is retried at most
+  every 5 s and only when the target or impact actually changed. `IncludeShips` gates
+  whether ships count as launcher sites.
+- outcome measurement: `launch tbm …` when a TBM is first priced, `fire tbm …` for each
+  interceptor fired at one (with the site and committed count), and `impact tbm …` /
+  `kill tbm …` when it leaves the battle, so interceptions can be counted against
+  impacts.
 
 The coordinator scans units every 0.25 simulation seconds. Diagnostics reuse that
 scan once per simulation second. Changing a defence setting clears old assignments.

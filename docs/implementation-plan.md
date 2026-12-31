@@ -182,9 +182,24 @@ price rather than no valuation.
   fall back to `Ship.criticalParts` for a ship and to all parts when no part is flagged,
   so a moving or un-flagged asset is priced instead of reading zero.
 - `MinExpectedLoss` suppression is logged once per threat as `suppress tbm ...: loss=...
-  < MinExpectedLoss=...`. BepInEx hides `Info` when its own config sets
-  `Logging.Disk.LogLevels` without `Info`; keep `Message, Info` there to see the
-  catalogue, diagnosis, prices and assignments.
+  < MinExpectedLoss=...`, and `defend tbm ...` when it recovers. A nuclear warhead is
+  never suppressed and an unreliable price never suppresses; an unreliable price keeps
+  the baseline budget (`DefensePolicy.BudgetFor`). When the blast valuation produces
+  nothing, the aimed-at asset's own value is used as the fallback price
+  (`ThreatPrice.Fallback`).
+- The impact point is a `GlobalPosition` while transforms and `Physics.Linecast` live in
+  the floating-origin scene frame, so it is converted once with
+  `DefensePolicy.ToLocal(impact, Datum.originPosition)` before distances are measured.
+  A wrong frame made every part read out of range and every price zero.
+- `DefenseOutcomes` measures what happened: `launch tbm` on the first price, `fire tbm`
+  for each new interceptor whose target is a TBM (with site and committed count),
+  `impact tbm` when `Missile.Detonate` ran, and `kill tbm` when the TBM left the battle
+  without detonating. A failed or zero price is retried at most every 5 s and only when
+  the target or impact changed, and material price changes log at Info while re-prices
+  log at Debug.
+- BepInEx hides `Info` when its own config sets `Logging.Disk.LogLevels` without
+  `Info`; keep `Message, Info` there to see the catalogue, diagnosis, prices and
+  assignments.
 - `ValuationSource` selects `LaunchValue` (default, deterministic and cheap) or
   `DefendersPicture` (projects the impact point from the defender's own track of the
   missile). Use `DefendersPicture` in PvP; co-op and single-player are indifferent.
