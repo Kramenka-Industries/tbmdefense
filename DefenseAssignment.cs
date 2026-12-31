@@ -18,7 +18,8 @@ internal readonly struct SiteCandidate
 }
 
 /// <summary>
-/// Pure ordered-response policy: the site nearest the impact engages first, one site at a time.
+/// Pure ordered-response policy: the site nearest the impact has first priority, and the
+/// engagement window widens while it has not launched.
 /// </summary>
 internal static class DefenseAssignment
 {
@@ -49,12 +50,12 @@ internal static class DefenseAssignment
         return a.SiteId.CompareTo(b.SiteId);
     }
 
-    /// <summary>Returns the site that should engage next, or null when the budget is spent.</summary>
+    /// <summary>Returns the site that should have priority next, or null when the budget is spent.</summary>
     /// <remarks>
     /// A fresh site is preferred, nearest the impact point first, so the closest launcher answers
-    /// a TBM and a second site joins only after the first has launched. Once every candidate has
-    /// fired, the nearest one may fire again until the budget is spent. A stalled site is skipped
-    /// so a launcher that cannot get a shot off does not hold the TBM for the whole flight.
+    /// a TBM first. Once every candidate has fired, the nearest one may fire again until the budget
+    /// is spent. A stalled site is skipped so a launcher that cannot get a shot off does not hold
+    /// the TBM for the whole flight.
     /// </remarks>
     internal static uint? Choose(
         IReadOnlyList<SiteCandidate> ranked,
@@ -78,10 +79,17 @@ internal static class DefenseAssignment
     }
 }
 
-/// <summary>Tracks one missile's in-flight shots and the time its current launcher has had to fire.</summary>
+/// <summary>
+/// Tracks one missile's in-flight shots and the engagement window: the nearest battery has first
+/// priority, a second may join after one second without a launch, and every eligible battery after
+/// two. Any launch restarts the window, and a spent budget holds everyone.
+/// </summary>
 internal sealed class EngagementPlan
 {
     internal const float StallSeconds = 5f;
+    // The engagement window widens while the preferred site has not launched.
+    internal const float SecondSiteSeconds = 1f;
+    internal const float AllSitesSeconds = 2f;
     internal readonly List<uint> Ranked = new();
     private readonly HashSet<uint> used = new();
     private readonly HashSet<uint> stalled = new();
@@ -91,8 +99,41 @@ internal sealed class EngagementPlan
     internal int Committed { get; private set; }
     internal uint? Assigned { get; private set; }
     internal bool Spent { get; private set; }
+    // Time of the last decision, used to widen the window between ticks.
+    internal float Now { get; private set; }
+    // 0: preferred only, 1: second site joins, 2: every eligible site.
+    internal int Stage { get; private set; }
+    internal float Elapsed => Now - since;
 
-    internal bool Holds(uint site) => Spent || (Assigned.HasValue && Assigned != site);
+    /// <summary>Returns whether this site must hold off: another battery has priority right now.</summary>
+    internal bool Holds(uint site) => !Allows(site);
+
+    /// <summary>Returns whether this site may engage the TBM on the current pass.</summary>
+    /// <remarks>
+    /// The preferred site is allowed at once. Once the window widens the next ranked battery, and
+    /// then every eligible one, may engage as well, so a busy or stalled battery never blocks the
+    /// defence. A launch resets the window through <see cref="Since"/> in <see cref="Decide"/>.
+    /// </remarks>
+    internal bool Allows(uint site)
+    {
+        if (Spent) return false;
+        // No preferred site (no candidates, or every candidate stalled): leave scoring to vanilla.
+        if (Assigned == null) return true;
+        if (site == Assigned.Value) return true;
+        if (stalled.Contains(site)) return false;
+        int limit = Stage >= 2 ? int.MaxValue : Stage == 1 ? 2 : 1;
+        int position = 1;
+        foreach (uint each in Ranked)
+        {
+            if (each == Assigned.Value || stalled.Contains(each)) continue;
+            if (each == site) return position < limit;
+            position++;
+        }
+        return false;
+    }
+
+    /// <summary>Returns the preferred site's elapsed time since the window last restarted.</summary>
+    internal float Since => since;
 
     /// <summary>Drops every designation so vanilla targeting applies to this threat again.</summary>
     internal void Release()
@@ -101,6 +142,7 @@ internal sealed class EngagementPlan
         Spent = false;
         Committed = 0;
         previousCount = 0;
+        Stage = 0;
         used.Clear();
         stalled.Clear();
         retryAt.Clear();
@@ -155,6 +197,10 @@ internal sealed class EngagementPlan
         if (next != Assigned || previousCount != Committed) since = now;
         Assigned = next;
         previousCount = Committed;
+        Now = now;
+        Stage = Spent || next == null
+            ? 0
+            : now - since >= AllSitesSeconds ? 2 : now - since >= SecondSiteSeconds ? 1 : 0;
         return timeout;
     }
 }

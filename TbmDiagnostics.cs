@@ -196,7 +196,7 @@ internal static class TbmDiagnostics
         {
             need = info.CalcAttacksNeeded(trackedUnit);
             opportunity = DefenseInjection.ScoreWithoutHold(station, site, track, out waiting);
-            if (opportunity > 0f && TbmDefensePlugin.DefenseActive && DefenseCoordinator.Holds(threat.persistentID.Id, site.persistentID.Id))
+            if (opportunity > 0f && TbmDefensePlugin.DefenseActive && DefenseCoordinator.Blocks(threat.persistentID.Id, site.persistentID.Id))
             {
                 opportunity = 0f;
                 block = OpportunityBlock.Coordinator;

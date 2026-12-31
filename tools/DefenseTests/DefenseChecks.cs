@@ -66,6 +66,55 @@ internal static class DefenseChecks
         check(plan.Assigned == 20 && !plan.Spent, "remaining shot favors a fresh site");
     }
 
+    internal static void CheckPreferredAssignment(Action<bool, string> check)
+    {
+        // Preferred assignment: the nearest battery has priority, and the window widens while it has
+        // not launched, so a busy battery cannot delay the whole defence. The budget still holds.
+        var trio = new List<SiteCandidate> { new(10, 1, 1), new(20, 2, 2), new(30, 3, 3) };
+        var plan = new EngagementPlan();
+        plan.Decide(trio, 0f, 2);
+        check(plan.Assigned == 10 && plan.Allows(10) && !plan.Allows(20) && !plan.Allows(30),
+            "only the nearest battery has priority at first");
+
+        plan.Decide(trio, 0.75f, 2);
+        check(plan.Stage == 0 && plan.Allows(10) && !plan.Allows(20),
+            "still exclusive after three quarters of a second");
+        plan.Decide(trio, 1f, 2);
+        check(plan.Stage == 1 && plan.Allows(10) && plan.Allows(20) && !plan.Allows(30),
+            "a second battery may join after one second without a launch");
+        plan.Decide(trio, 2f, 2);
+        check(plan.Stage == 2 && plan.Allows(10) && plan.Allows(20) && plan.Allows(30),
+            "every eligible battery may join after two seconds");
+
+        // A launch restarts the priority window and moves the preference to the next untried site.
+        plan.BeginPass();
+        plan.CountShot(10);
+        plan.Decide(trio, 2.1f, 2);
+        check(plan.Assigned == 20 && plan.Allows(20) && !plan.Allows(10) && !plan.Allows(30),
+            "a launch restarts the window and prefers the next site");
+
+        // The spent budget still holds every battery: two interceptors in flight at a budget of two.
+        plan.BeginPass();
+        plan.CountShot(10);
+        plan.CountShot(20);
+        plan.Decide(trio, 9f, 2);
+        check(plan.Spent && !plan.Allows(10) && !plan.Allows(20) && !plan.Allows(30),
+            "the spent budget holds every battery");
+
+        // A stalled battery is never allowed even when the window is fully open.
+        var stalled = new EngagementPlan();
+        stalled.Decide(trio, 0f, 3);
+        stalled.Decide(trio, 5f, 3);
+        check(!stalled.Allows(10) || stalled.Assigned != 10, "a stalled battery leaves the rotation");
+
+        // A lone battery still engages immediately and its escalation stage stays at zero.
+        var lone = new EngagementPlan();
+        lone.Decide(new List<SiteCandidate> { new(10, 1, 1) }, 0f, 2);
+        check(lone.Allows(10), "a lone battery engages at once");
+        lone.Decide(new List<SiteCandidate> { new(10, 1, 1) }, 2f, 2);
+        check(lone.Allows(10) && lone.Stage == 2, "a lone battery is never blocked by the window");
+    }
+
     internal static void CheckHooks(Action<bool, string> check)
     {
         void Binding(MethodBase original, Type hooks, string name)

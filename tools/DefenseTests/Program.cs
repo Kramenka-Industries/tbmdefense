@@ -356,6 +356,7 @@ Check(DefenseAssignment.Choose(Array.Empty<SiteCandidate>(), none, noStall, comm
 
 DefenseChecks.CheckEngagements(Check);
 DefenseChecks.CheckValuationPolicy(Check);
+DefenseChecks.CheckPreferredAssignment(Check);
 DefenseChecks.CheckHooks(Check);
 DefenseChecks.CheckLogging(Check);
 Console.WriteLine("DefenseTests passed");

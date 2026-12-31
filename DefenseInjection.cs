@@ -25,8 +25,9 @@ internal static class DefenseInjection
     }
 
     /// <summary>
-    /// Postfix on CombatAI.AnalyzeTarget: zero the opportunity for a TBM launcher that the
-    /// coordinator did not name, so only the nearest site engages while its turn is open.
+    /// Postfix on CombatAI.AnalyzeTarget: zero the opportunity for a TBM launcher outside the
+    /// coordinator's current window, so the nearest site engages first and others join only when
+    /// the window widens.
     /// </summary>
     internal static void AfterAnalyzeTarget(WeaponStation weaponStation, Unit analyzer, TrackingInfo trackingInfo, ref OpportunityThreat __result)
     {
@@ -37,7 +38,7 @@ internal static class DefenseInjection
             if (!IsLauncherStation(weaponStation)) return;
             if (trackingInfo == null || !trackingInfo.TryGetUnit(out var target)) return;
             var site = weaponStation.OwnerUnit != null ? weaponStation.OwnerUnit : analyzer;
-            if (target is not Missile || !DefenseCoordinator.Holds(target.persistentID.Id, site.persistentID.Id)) return;
+            if (target is not Missile || !DefenseCoordinator.Blocks(target.persistentID.Id, site.persistentID.Id)) return;
             // Not this site's turn: no opportunity, so turrets and fire control look elsewhere.
             __result = new OpportunityThreat(0f, __result.threat);
             DefenseLog.Trace?.Invoke($"hold {site.persistentID} on {target.persistentID}");

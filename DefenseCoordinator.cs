@@ -4,14 +4,16 @@ using UnityEngine;
 namespace TbmDefense;
 
 /// <summary>
-/// Server-side ordered response: for each incoming TBM names the one launcher site that should
-/// engage it, nearest the impact point first, so the closest defence answers first.
+/// Server-side ordered response: for each incoming TBM gives the launcher site nearest the
+/// impact point first priority, then widens the engagement window if it has not launched.
 /// </summary>
 /// <remarks>
 /// The coordinator only decides eligibility; the game still fires through its own turret and
-/// fire-control paths. <see cref="DefenseInjection"/> holds the sites that were not chosen and
-/// keeps the chosen one on the TBM. The decision is also computed while DryRun is set so the
-/// diagnosis can log which site would have been assigned.
+/// fire-control paths. <see cref="DefenseInjection"/> holds the sites outside the current window
+/// and keeps the allowed ones on the TBM. The window is the preferred battery alone at first, the
+/// preferred plus the next ranked battery after one second without a launch, and every eligible
+/// battery after two; any launch restarts it and a spent budget holds everyone. The decision is
+/// also computed while DryRun is set so the diagnosis can log what would happen.
 /// </remarks>
 internal static class DefenseCoordinator
 {
@@ -124,7 +126,8 @@ internal static class DefenseCoordinator
 
     private static uint Battery(uint site) => batteries.TryGetValue(site, out uint controller) ? controller : site;
 
-    internal static bool Holds(uint threat, uint site) =>
+    /// <summary>Returns whether this site must hold off: another battery has priority right now.</summary>
+    internal static bool Blocks(uint threat, uint site) =>
         plans.TryGetValue(threat, out var plan) && plan.Holds(Battery(site));
 
     internal static bool AssignedTo(uint threat, uint site) =>
@@ -240,18 +243,43 @@ internal static class DefenseCoordinator
         var plan = plans[id];
         var previous = plan.Assigned;
         bool spent = plan.Spent;
+        int stageBefore = plan.Stage;
         var stalled = plan.Decide(candidates, now, budget);
         if (stalled.HasValue)
             DefenseLog.Info?.Invoke($"stall tbm {Label(threat)}: {SiteLabel(stalled.Value)} no launch after {EngagementPlan.StallSeconds:F0}s");
         if (previous != plan.Assigned || spent != plan.Spent)
             LogAssignment(threat, plan, budget, victim, reliable ? loss : price.Loss, price.Nuclear, reliable);
+        if (plan.Stage > stageBefore && plan.Stage > 0)
+            LogWidening(threat, plan, candidates);
+
+        // Every allowed battery gets the threat re-added to its candidate list; only the preferred
+        // battery consumes one of the site's outstanding assignment slots.
+        foreach (var candidate in candidates)
+        {
+            if (!plan.Allows(candidate.SiteId)) continue;
+            if (!eligibleBySite.TryGetValue(candidate.SiteId, out var list)) eligibleBySite[candidate.SiteId] = list = new List<uint>();
+            list.Add(id);
+        }
         if (plan.Assigned is uint chosen)
         {
             assignments.TryGetValue(chosen, out int assigned);
             assignments[chosen] = assigned + 1;
-            if (!eligibleBySite.TryGetValue(chosen, out var list)) eligibleBySite[chosen] = list = new List<uint>();
-            list.Add(id);
         }
+    }
+
+    private static void LogWidening(Missile threat, EngagementPlan plan, List<SiteCandidate> ranked)
+    {
+        if (DefenseLog.Info == null) return;
+        int allowed = 0;
+        string names = null;
+        foreach (var candidate in ranked)
+        {
+            if (!plan.Allows(candidate.SiteId)) continue;
+            allowed++;
+            names = names == null ? SiteLabel(candidate.SiteId) : names + "+" + SiteLabel(candidate.SiteId);
+        }
+        DefenseLog.Info?.Invoke($"widen tbm {Label(threat)}: allowed={allowed} ({names}) " +
+            $"after {plan.Elapsed:F1}s, preferred={SiteLabel(plan.Assigned ?? 0)}");
     }
 
     private static bool CanEngage(Unit site, Missile threat, float distance, float impactDistance)

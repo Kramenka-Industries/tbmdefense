@@ -37,16 +37,19 @@ redundancy, expected-loss policy and ordered assignments.
   so air defences double-tap instead of counting the first interceptor as enough;
 - with `DryRun = false` on the server, the Phase 3 coordinator prices each TBM once at
   launch from its warhead yield (`loss=`, `nuclear=`), defends the highest expected loss
-  first, and assigns each TBM to the nearest ready launcher with a fresh track and a
-  positive game score. After a launch, another available site gets priority. A lone
-  launcher can fire again. Launchers sharing a radar controller or salvo planner count
-  as one site. The nearest ready launcher determines its rank and the game selects the
-  firing turret. A site that fails to launch for five simulation seconds sits out at
-  least five more. Untried sites get priority over retries, then the oldest timeout
-  goes first. Without a candidate, the coordinator leaves scoring alone. A spent budget
-  holds all qualifying sites. Look for `price tbm`, `assign tbm`, `rank=<n>*` and
-  `why=coordinator`. Dry runs use the game's unmodified scores, so predictions can
-  differ from live play.
+  first, and gives each TBM to the nearest ready launcher with a fresh track and a
+  positive game score as its preferred battery. A lone launcher can fire again.
+  Launchers sharing a radar controller or salvo planner count as one site. The nearest
+  ready launcher determines its rank and the game selects the firing turret.
+  Preferred assignment widens rather than reserving the shot: the preferred battery
+  alone may engage for the first second, a second battery may join after one second
+  without a launch, and every eligible battery after two seconds. Any launch restarts
+  the window, so the budget still holds. A site that fails to launch for five
+  simulation seconds sits out at least five more. Untried sites get priority over
+  retries, then the oldest timeout goes first. Without a candidate, the coordinator
+  leaves scoring alone. A spent budget holds all qualifying sites. Look for `price tbm`,
+  `assign tbm`, `widen tbm`, `rank=<n>*` and `why=coordinator`. Dry runs use the game's
+  unmodified scores, so predictions can differ from live play.
 - expected-loss policy: a threat at or above `HighValueLoss` gets one more interceptor
   up to the cap; a nuclear warhead always gets the extra interceptor and is never
   suppressed; a reliable, non-nuclear threat below `MinExpectedLoss` (empty ground)
