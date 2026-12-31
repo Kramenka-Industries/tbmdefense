@@ -79,8 +79,10 @@ internal static class DefenseInjection
             }
             if (DefenseCoordinator.Preferred(threat, site))
             {
-                // Dominant score so this TBM wins the game's own candidate ranking.
-                __result = new OpportunityThreat(PreferredScore, __result.threat);
+                // Dominant score so this TBM wins the game's own candidate ranking; the expected
+                // loss breaks ties between several threats preferred to the same launcher.
+                float loss = DefenseValuation.TryGetPrice(target, out var price) ? Math.Max(price.Loss, 0f) : 0f;
+                __result = new OpportunityThreat(PreferredScore + loss, __result.threat);
                 DefenseLog.Trace?.Invoke($"prefer {site} on {threat}");
             }
         }

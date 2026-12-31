@@ -37,10 +37,12 @@ redundancy, expected-loss policy and ordered assignments.
   so air defences double-tap instead of counting the first interceptor as enough;
 - with `DryRun = false` on the server, the Phase 3 coordinator prices each TBM once at
   launch from its warhead yield (`loss=`, `nuclear=`), defends the highest expected loss
-  first, and gives each TBM to the nearest launcher that can fire and aim at it right
-  now (in range of the impact point, ammo above the reserve, not reloading, turret not
-  stowed or disabled, firing cones admitting the TBM, positive vanilla score) as its
-  preferred launcher. Every launcher is its own candidate, so trailers sharing one fire
+  first, and gives each TBM to the launcher with the deepest range envelope (most time
+  to intercept, so a long-range R9 is preferred over a short-range RAM-45 sitting on the
+  asset) among those that can fire and aim at it right now (in range of the impact
+  point, ammo above the reserve, not reloading, turret not stowed or disabled, firing
+  cones admitting the TBM, positive vanilla score) as its preferred launcher. Each
+  launcher holds at most `MaxAssignmentsPerSite` preferred threats at once. Every launcher is its own candidate, so trailers sharing one fire
   control rank individually. The preferred launcher's opportunity is given a dominant
   score so the game's own turret scoring picks the designated TBM over nearer cheaper
   ones, and its `ChooseTarget` is re-run immediately on assignment. Preferred assignment

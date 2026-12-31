@@ -106,8 +106,16 @@ internal static class DefenseCoordinator
             order.Add(new ThreatCandidate(id, reliable ? price.Loss : 0f));
         }
         DefensePolicy.RankThreats(order);
+        // Capacity is counted across ticks: each launcher holds at most MaxAssignmentsPerSite
+        // preferred threats at once, so one launcher is never designated for the whole wave.
         assignments.Clear();
         preferredBySite.Clear();
+        foreach (var plan in plans.Values)
+        {
+            if (plan.Assigned is not uint held) continue;
+            assignments.TryGetValue(held, out int heldCount);
+            assignments[held] = heldCount + 1;
+        }
         int readyLaunchers = CountReadyLaunchers();
         foreach (var candidate in order)
         {
@@ -242,8 +250,9 @@ internal static class DefenseCoordinator
             // Capacity is per launcher; the current preferred launcher keeps its slot while valid.
             assignments.TryGetValue(site.persistentID.Id, out int assigned);
             if (assigned >= Math.Max(TbmDefensePlugin.MaxAssignmentsPerSite, 1) && site.persistentID.Id != keep) continue;
-            if (!CanEngage(site, threat, threatDistance, impactDistance)) continue;
-            candidates.Add(new SiteCandidate(site.persistentID.Id, impactDistance, threatDistance));
+            float margin = CanEngage(site, threat, threatDistance, impactDistance);
+            if (margin < 0f) continue;
+            candidates.Add(new SiteCandidate(site.persistentID.Id, impactDistance, threatDistance, margin));
         }
         DefenseAssignment.Rank(candidates);
 
@@ -271,10 +280,21 @@ internal static class DefenseCoordinator
             if (!eligibleBySite.TryGetValue(candidate.SiteId, out var list)) eligibleBySite[candidate.SiteId] = list = new List<uint>();
             list.Add(id);
         }
+        if (previous != plan.Assigned)
+        {
+            if (previous is uint released)
+            {
+                assignments.TryGetValue(released, out int left);
+                assignments[released] = Math.Max(left - 1, 0);
+            }
+            if (plan.Assigned is uint gained)
+            {
+                assignments.TryGetValue(gained, out int taken);
+                assignments[gained] = taken + 1;
+            }
+        }
         if (plan.Assigned is uint chosen)
         {
-            assignments.TryGetValue(chosen, out int assigned);
-            assignments[chosen] = assigned + 1;
             preferredBySite[chosen] = id;
             if (previous != chosen) DefenseInjection.Nudge(chosen, id);
         }
@@ -295,11 +315,17 @@ internal static class DefenseCoordinator
             $"after {plan.Elapsed:F1}s, preferred={SiteLabel(plan.Assigned ?? 0)}");
     }
 
-    private static bool CanEngage(Unit site, Missile threat, float distance, float impactDistance)
+    /// <summary>
+    /// Returns the best range-envelope margin of a station able to engage this TBM, or -1 when none
+    /// can: in range, inside the impact margin, a live turret that can aim, and a positive vanilla
+    /// score.
+    /// </summary>
+    private static float CanEngage(Unit site, Missile threat, float distance, float impactDistance)
     {
         var tracks = site.NetworkHQ.trackingDatabase;
         if (tracks == null || !tracks.TryGetValue(threat.persistentID, out var track) || track == null ||
-            !track.Observed() || !track.TryGetUnit(out var target) || target != threat) return false;
+            !track.Observed() || !track.TryGetUnit(out var target) || target != threat) return -1f;
+        float best = -1f;
         foreach (var station in site.weaponStations)
         {
             var info = station?.WeaponInfo;
@@ -312,9 +338,10 @@ internal static class DefenseCoordinator
             // A launcher whose turrets cannot aim at the TBM right now is not a candidate: reserving
             // the shot there only stalls the defence.
             if (!CanAim(station, threat)) continue;
-            if (DefenseInjection.ScoreWithoutHold(station, site, track, out _) > 0f) return true;
+            if (DefenseInjection.ScoreWithoutHold(station, site, track, out _) <= 0f) continue;
+            best = Math.Max(best, range - distance);
         }
-        return false;
+        return best;
     }
 
     /// <summary>Returns whether any live turret of this station may bear on the TBM right now.</summary>

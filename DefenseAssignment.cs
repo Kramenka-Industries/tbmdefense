@@ -8,12 +8,17 @@ internal readonly struct SiteCandidate
     internal readonly uint SiteId;
     internal readonly float ImpactDistance;
     internal readonly float ThreatDistance;
+    // Metres of launcher range left beyond the TBM: the launcher with the deepest envelope has the
+    // most time to intercept and is preferred first. A short-range launcher sitting on the asset is
+    // a worse choice than a long-range one further out.
+    internal readonly float EnvelopeMargin;
 
-    internal SiteCandidate(uint siteId, float impactDistance, float threatDistance)
+    internal SiteCandidate(uint siteId, float impactDistance, float threatDistance, float envelopeMargin = 0f)
     {
         SiteId = siteId;
         ImpactDistance = impactDistance;
         ThreatDistance = threatDistance;
+        EnvelopeMargin = envelopeMargin;
     }
 }
 
@@ -26,9 +31,14 @@ internal static class DefenseAssignment
     /// <summary>Sorts candidates by distance to the impact point, then to the TBM, then by site id.</summary>
     internal static void Rank(List<SiteCandidate> candidates) => candidates.Sort(Compare);
 
-    /// <summary>Orders two candidates: nearest the impact point first, stable on ties.</summary>
+    /// <summary>
+    /// Orders two candidates: the deepest range envelope first (most time to intercept), then the
+    /// nearest to the impact point, then the nearest to the TBM, then by site id for a stable order.
+    /// </summary>
     internal static int Compare(SiteCandidate a, SiteCandidate b)
     {
+        int byMargin = b.EnvelopeMargin.CompareTo(a.EnvelopeMargin);
+        if (byMargin != 0) return byMargin;
         int byImpact = a.ImpactDistance.CompareTo(b.ImpactDistance);
         if (byImpact != 0) return byImpact;
         int byThreat = a.ThreatDistance.CompareTo(b.ThreatDistance);

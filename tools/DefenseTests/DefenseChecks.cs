@@ -20,6 +20,18 @@ internal static class DefenseChecks
         check(shared[0].SiteId == 90 && shared[1].SiteId == 20 && shared[2].SiteId == 91,
             "launchers rank individually by distance to the impact");
 
+        // A launcher with a deeper range envelope ranks ahead of a short-range one sitting on the
+        // asset: measured, RAM-45 shots fire a median 6.8 s before impact and mostly leak.
+        var envelope = new List<SiteCandidate>
+        {
+            new(1, impactDistance: 3000f, threatDistance: 5000f, envelopeMargin: 10000f),   // short-range RAM on the asset
+            new(2, impactDistance: 12000f, threatDistance: 30000f, envelopeMargin: 20000f)  // R9 further out
+        };
+        DefenseAssignment.Rank(envelope);
+        check(envelope[0].SiteId == 2, "the deeper range envelope is preferred over proximity");
+        check(DefenseAssignment.Compare(new SiteCandidate(1, 1f, 1f, 5000f), new SiteCandidate(2, 9f, 9f, 5000f)) < 0,
+            "equal envelope falls back to the nearest impact");
+
         var pair = new EngagementPlan();
         pair.Decide(two, 0, 2);
         check(pair.Decide(two, 6, 2) == 10 && pair.Assigned == 20, "second site takes over");

@@ -117,9 +117,14 @@ defended asset's position, or the TBM's predicted impact from its velocity and
 `Kinematics.FallTime` when the target is unresolved.
 
 - Preferred assignment instead of an exclusive reservation, per launcher (two trailers
-  sharing a fire control are separate candidates): the closest ready launcher has
-  priority first, the window widens to a second launcher after 2 s and to every
-  eligible launcher after 4 s (`EngagementPlan.SecondSiteSeconds` /
+  sharing a fire control are separate candidates): candidates rank by the launcher's
+  remaining range envelope (`maxRange - threatDistance`, most time to intercept), then
+  by distance to the impact point. Measured on 0.35.4, the 15 km RAM-45 preferred by
+  proximity fired a median 6.8 s before impact and leaked 15 of 17 shots, while the
+  50 km R9 fired 20 s before impact and stopped 15 of 25. Capacity is counted across
+  ticks, at most `MaxAssignmentsPerSite` preferred threats per launcher. The preferred
+  launcher has priority first, the window widens to a second launcher after 2 s and to
+  every eligible launcher after 4 s (`EngagementPlan.SecondSiteSeconds` /
   `AllSitesSeconds`, matched to the game's 2 s `targetAssessmentInterval`). Any launch
   restarts the window, which keeps the interceptor budget. Once every candidate has
   fired, the closest may fire again up to the budget, keeping a single-site scenario
