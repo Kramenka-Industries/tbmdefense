@@ -1,0 +1,97 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("DefenseTests")]
+
+namespace TbmDefense;
+
+/// <summary>Names the game members later phases patch, so a game update degrades to vanilla instead of throwing.</summary>
+internal static class HookTargets
+{
+    private const BindingFlags AnyInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    private const BindingFlags AnyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
+    /// <summary>Returns the planned patch target and its resolved method, or null when the game moved it.</summary>
+    internal static IEnumerable<(string Name, MethodBase Method)> Resolve()
+    {
+        yield return ("Turret.ChooseTarget", ChooseTarget());
+        yield return ("Turret.SetTarget", Find(typeof(Turret), "SetTarget", AnyInstance, typeof(PersistentID), typeof(byte)));
+        yield return ("CombatAI.AnalyzeTarget", AnalyzeTarget());
+        yield return ("WeaponInfo.CalcAttacksNeeded", CalcAttacksNeeded());
+        yield return ("FireControl.HQTargetAssessment", Find(typeof(FireControl), "HQTargetAssessment", AnyInstance));
+        yield return ("FireControl.TargetHasInboundMissiles", TargetHasInboundMissiles());
+        yield return ("FireControl.DistributeTurretTargets", Find(typeof(FireControl), "DistributeTurretTargets", AnyInstance));
+        yield return ("FireControlTarget..ctor", FireControlTargetCtor());
+        yield return ("ShipAI.AssessHQTargets", Find(typeof(ShipAI), "AssessHQTargets", AnyInstance));
+        yield return ("Encyclopedia.AfterLoad", Find(typeof(Encyclopedia), "AfterLoad", AnyInstance));
+    }
+
+    /// <summary>Returns the private fields the mod reads, or null when the game moved them.</summary>
+    internal static IEnumerable<(string Name, FieldInfo Field)> ResolveFields()
+    {
+        yield return ("Turret.potentialTargets", PotentialTargets());
+        yield return ("Turret.targetAcquisitionMode", TargetAcquisitionMode());
+        yield return ("FireControl.currentMissiles", CurrentMissiles());
+        yield return ("FireControl.subscribedWeaponStations", SubscribedWeaponStations());
+        yield return ("FireControl.attachedUnit", AttachedUnit());
+        yield return ("FireControlTarget.shotsRequired", ShotsRequired());
+    }
+
+    /// <summary>Returns Turret.ChooseTarget(bool), the Phase 3 candidate-injection target.</summary>
+    internal static MethodInfo ChooseTarget() => Find(typeof(Turret), "ChooseTarget", AnyInstance, typeof(bool));
+
+    /// <summary>Returns CombatAI.AnalyzeTarget(...), the Phase 3 opportunity-gating target.</summary>
+    internal static MethodInfo AnalyzeTarget() => Find(typeof(CombatAI), "AnalyzeTarget", AnyStatic,
+        typeof(WeaponStation), typeof(Unit), typeof(TrackingInfo), typeof(bool).MakeByRefType(),
+        typeof(float), typeof(float), typeof(float));
+
+    /// <summary>Returns WeaponInfo.CalcAttacksNeeded(Unit), the Phase 2 patch target.</summary>
+    internal static MethodInfo CalcAttacksNeeded() => Find(typeof(WeaponInfo), "CalcAttacksNeeded", AnyInstance, typeof(Unit));
+
+    /// <summary>Returns FireControl.TargetHasInboundMissiles(Unit), the Phase 2 prefix target.</summary>
+    internal static MethodInfo TargetHasInboundMissiles() => Find(typeof(FireControl), "TargetHasInboundMissiles", AnyInstance, typeof(Unit));
+
+    /// <summary>Returns Turret.potentialTargets, the list ChooseTarget clears every assessment interval.</summary>
+    internal static FieldInfo PotentialTargets() => FindField(typeof(Turret), "potentialTargets");
+
+    /// <summary>Returns Turret.targetAcquisitionMode, which decides whether potentialTargets is used.</summary>
+    internal static FieldInfo TargetAcquisitionMode() => FindField(typeof(Turret), "targetAcquisitionMode");
+
+    /// <summary>Returns FireControl.currentMissiles, the battery's own launched missiles.</summary>
+    internal static FieldInfo CurrentMissiles() => FindField(typeof(FireControl), "currentMissiles");
+
+    /// <summary>Returns FireControl.subscribedWeaponStations, the stations the battery plans salvos for.</summary>
+    internal static FieldInfo SubscribedWeaponStations() => FindField(typeof(FireControl), "subscribedWeaponStations");
+
+    /// <summary>Returns FireControl.attachedUnit, the battery's owning unit and its faction HQ.</summary>
+    internal static FieldInfo AttachedUnit() => FindField(typeof(FireControl), "attachedUnit");
+
+    /// <summary>Returns the constructor of FireControl's private per-target salvo entry.</summary>
+    internal static ConstructorInfo FireControlTargetCtor() =>
+        FireControlTargetType()?.GetConstructor(AnyInstance, null,
+            new[] { typeof(OpportunityThreat), typeof(TrackingInfo), typeof(WeaponStation) }, null);
+
+    /// <summary>Returns FireControlTarget.shotsRequired, the shots its salvo plans for the target.</summary>
+    internal static FieldInfo ShotsRequired() => FireControlTargetType()?.GetField("shotsRequired", AnyInstance);
+
+    private static Type FireControlTargetType() =>
+        typeof(FireControl).GetNestedType("FireControlTarget", AnyInstance);
+
+    /// <summary>Returns the names that did not resolve, empty when the game still matches the plan.</summary>
+    internal static IReadOnlyList<string> Missing() =>
+        Resolve().Where(target => target.Method == null).Select(target => target.Name)
+            .Concat(ResolveFields().Where(target => target.Field == null).Select(target => target.Name))
+            .ToList();
+
+    /// <summary>Returns one log line per planned target, marking the ones the game no longer provides.</summary>
+    internal static IEnumerable<string> Describe() =>
+        Resolve().Select(target => $"hook {target.Name}: {(target.Method == null ? "missing" : "found")}")
+            .Concat(ResolveFields().Select(target => $"field {target.Name}: {(target.Field == null ? "missing" : "found")}"));
+
+    private static MethodInfo Find(Type type, string name, BindingFlags flags, params Type[] parameters) =>
+        type.GetMethod(name, flags, null, parameters, null);
+
+    private static FieldInfo FindField(Type type, string name) => type.GetField(name, AnyInstance);
+}

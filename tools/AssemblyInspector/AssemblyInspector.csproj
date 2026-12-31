@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Cecil reads metadata and IL without loading or executing the game assembly. -->
+    <Reference Include="Mono.Cecil">
+      <HintPath>$(GameCoreDir)/Mono.Cecil.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="ValidateCecil" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(GameCoreDir)/Mono.Cecil.dll')" Text="Mono.Cecil.dll not found under $(GameCoreDir). Set GameDir or NUCLEAR_OPTION_GAME." />
+  </Target>
+</Project>

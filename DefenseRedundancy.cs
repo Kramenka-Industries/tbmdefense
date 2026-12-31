@@ -1,0 +1,94 @@
+using System;
+using System.Collections.Generic;
+
+namespace TbmDefense;
+
+/// <summary>Phase 2: raises the attacks needed against a TBM and keeps a battery on target while under budget.</summary>
+/// <remarks>
+/// CalcAttacksNeeded feeds CombatAI.AnalyzeTarget, FireControl.HQTargetAssessment,
+/// FireControlTarget.shotsRequired and the salvo planner, so one raised value lifts the
+/// "already handled" veto everywhere. TargetHasInboundMissiles then compares the total
+/// committed shots at the TBM (launched plus assigned) with that budget, so a battery
+/// does not drop a TBM it just launched at and cannot overshoot the budget between salvos.
+/// Both patches are inert while DryRun is set, so vanilla can be compared in the same session.
+/// </remarks>
+internal static class DefenseRedundancy
+{
+    private static bool warned;
+
+    /// <summary>Returns whether a unit is an incoming ballistic missile.</summary>
+    internal static bool IsIncomingTbm(Unit unit) =>
+        unit is Missile missile && missile.GetComponent<BallisticMissileGuidance>() != null;
+
+    /// <summary>Postfix: raise the attacks needed for a TBM to the redundancy budget, never below vanilla.</summary>
+    internal static void CalcAttacksNeeded(Unit target, ref float __result)
+    {
+        if (!TbmDefensePlugin.Phase2Active) return;
+        try
+        {
+            if (!IsIncomingTbm(target)) return;
+            float vanilla = __result;
+            __result = DefensePolicy.AttacksNeededForTbm(vanilla,
+                TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat);
+            if (DefenseLog.Trace != null && __result != vanilla)
+                DefenseLog.Trace?.Invoke($"attacks needed for {target.persistentID}: {vanilla:F2} -> {__result:F2}");
+        }
+        catch (Exception error)
+        {
+            Warn(error);
+        }
+    }
+
+    /// <summary>
+    /// Prefix: answer whether the battery must treat this TBM as already handled. With budget
+    /// left it answers no so the battery keeps engaging; with the budget spent it answers yes.
+    /// An unreadable FireControl or an error falls back to the vanilla method.
+    /// </summary>
+    internal static bool TargetHasInboundMissiles(FireControl __instance, Unit target, ref bool __result)
+    {
+        if (!TbmDefensePlugin.Phase2Active || __instance == null) return true;
+        try
+        {
+            if (!IsIncomingTbm(target)) return true;
+            var stations = HookTargets.SubscribedWeaponStations()?.GetValue(__instance) as List<WeaponStation>;
+            var info = stations != null && stations.Count > 0 ? stations[0]?.WeaponInfo : null;
+            if (info == null) return true;
+            float needed = info.CalcAttacksNeeded(target);
+
+            int own = 0;
+            var missiles = HookTargets.CurrentMissiles()?.GetValue(__instance) as List<Missile>;
+            if (missiles != null)
+            {
+                foreach (var missile in missiles)
+                {
+                    if (missile != null && missile.targetID == target.persistentID) own++;
+                }
+            }
+            TrackingInfo track = null;
+            var attached = HookTargets.AttachedUnit()?.GetValue(__instance) as Unit;
+            var hq = attached != null ? attached.NetworkHQ : null;
+            if (hq != null && hq.trackingDatabase != null) hq.trackingDatabase.TryGetValue(target.persistentID, out track);
+            int committed = track == null
+                ? DefensePolicy.Committed(0, 0, own)
+                : DefensePolicy.Committed(track.missileAttacks, track.attackers, own);
+
+            bool allow = DefensePolicy.HasRedundancy(committed, needed);
+            DefenseLog.Trace?.Invoke($"site battery {(allow ? "may engage" : "holds")} {target.persistentID}: " +
+                $"committed={committed} budget={needed:F2}");
+            __result = !allow;
+            return false;
+        }
+        catch (Exception error)
+        {
+            Warn(error);
+            return true;
+        }
+    }
+
+    private static void Warn(Exception error)
+    {
+        if (warned) return;
+        warned = true;
+        DefenseLog.Warning?.Invoke("Redundancy patch failed, falling back to vanilla: " + error.Message);
+    }
+}
