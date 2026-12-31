@@ -31,9 +31,20 @@ internal static class DefenseRedundancy
         try
         {
             if (!DefenseCatalogue.IsTbmLauncher(__instance, TbmDefensePlugin.LauncherMinRange) || !IsIncomingTbm(target)) return;
+            // Below the expected-loss floor the TBM keeps vanilla single-shot behaviour.
+            if (!DefenseValuation.IsWorthDefending(target)) return;
             float vanilla = __result;
-            __result = DefensePolicy.AttacksNeededForTbm(vanilla,
-                TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat);
+            if (DefenseValuation.TryGetPrice(target, out var price))
+            {
+                __result = DefensePolicy.AttacksNeededForThreat(vanilla,
+                    TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat,
+                    price.Loss, price.Nuclear, TbmDefensePlugin.HighValueLoss);
+            }
+            else
+            {
+                __result = DefensePolicy.AttacksNeededForTbm(vanilla,
+                    TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat);
+            }
             if (DefenseLog.Trace != null && __result != vanilla)
                 DefenseLog.Trace?.Invoke($"attacks needed for {target.persistentID}: {vanilla:F2} -> {__result:F2}");
         }
@@ -54,6 +65,8 @@ internal static class DefenseRedundancy
         try
         {
             if (!IsIncomingTbm(target)) return true;
+            // Below the expected-loss floor the TBM keeps vanilla single-shot behaviour.
+            if (!DefenseValuation.IsWorthDefending(target)) return true;
             var stations = HookTargets.SubscribedWeaponStations?.GetValue(__instance) as List<WeaponStation>;
             // HQTargetAssessment scores the whole salvo with its first station.
             if (stations == null || stations.Count == 0 || !DefenseInjection.IsLauncherStation(stations[0])) return true;

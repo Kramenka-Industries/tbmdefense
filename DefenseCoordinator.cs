@@ -20,8 +20,12 @@ internal static class DefenseCoordinator
     internal static readonly List<Unit> Sites = new();
     private static readonly List<Missile> interceptors = new();
     private static readonly HashSet<uint> active = new();
+    private static readonly HashSet<uint> suppressed = new();
     private static readonly List<SiteCandidate> candidates = new();
+    private static readonly List<ThreatCandidate> order = new();
+    private static readonly Dictionary<uint, Missile> threatsById = new();
     private static readonly Dictionary<uint, EngagementPlan> plans = new();
+    private static readonly Dictionary<uint, int> assignments = new();
     private static readonly Dictionary<uint, List<uint>> eligibleBySite = new();
     private static readonly Dictionary<uint, uint> batteries = new();
     private static readonly HashSet<uint> rankedBatteries = new();
@@ -35,8 +39,12 @@ internal static class DefenseCoordinator
         Sites.Clear();
         interceptors.Clear();
         candidates.Clear();
+        order.Clear();
+        threatsById.Clear();
+        assignments.Clear();
         rankedBatteries.Clear();
         active.Clear();
+        suppressed.Clear();
         batteries.Clear();
         plans.Clear();
         eligibleBySite.Clear();
@@ -51,6 +59,8 @@ internal static class DefenseCoordinator
         foreach (uint id in plans.Keys)
             if (!active.Contains(id)) stale.Add(id);
         foreach (uint id in stale) plans.Remove(id);
+        DefenseValuation.Prune(active);
+        suppressed.RemoveWhere(id => !active.Contains(id));
         if (Threats.Count == 0)
         {
             eligibleBySite.Clear();
@@ -64,12 +74,39 @@ internal static class DefenseCoordinator
             if (plans.TryGetValue(missile.targetID.Id, out var plan))
                 plan.CountShot(missile.ownerID.IsValid ? Battery(missile.ownerID.Id) : null);
         }
+        // Limited ammunition goes at the warhead that costs most: price each threat at its impact
+        // point, leave the ones below the floor to vanilla, then decide in descending expected loss.
+        order.Clear();
+        threatsById.Clear();
         foreach (var threat in Threats)
         {
-            try { Decide(threat, now, TbmDefensePlugin.InterceptorsPerThreat); }
+            uint id = threat.persistentID.Id;
+            threatsById[id] = threat;
+            threat.targetID.TryGetUnit(out var victim);
+            DefenseValuation.Refresh(threat, ImpactPoint(threat, victim), now);
+            // An unpriced threat (for example after a failed valuation) is defended with the
+            // plain budget; only a priced loss below the floor is left to vanilla.
+            if (DefenseValuation.TryGetPrice(threat, out var price) &&
+                !DefensePolicy.ShouldDefend(price.Loss, TbmDefensePlugin.MinExpectedLoss))
+            {
+                if (plans.TryGetValue(id, out var released)) released.Release();
+                if (suppressed.Add(id))
+                    DefenseLog.Info?.Invoke($"suppress tbm {Label(threat)}: loss={price.Loss:F0} < " +
+                        $"MinExpectedLoss={TbmDefensePlugin.MinExpectedLoss:F0}, left to vanilla");
+                continue;
+            }
+            suppressed.Remove(id);
+            order.Add(new ThreatCandidate(id, price.Loss));
+        }
+        DefensePolicy.RankThreats(order);
+        assignments.Clear();
+        foreach (var candidate in order)
+        {
+            if (!threatsById.TryGetValue(candidate.Id, out var threat) || threat == null) continue;
+            try { Decide(threat, now, candidate.Loss); }
             catch (System.Exception error)
             {
-                plans.Remove(threat.persistentID.Id);
+                plans.Remove(candidate.Id);
                 DefenseLog.WarnOnce(error, nameof(Decide));
             }
         }
@@ -121,7 +158,7 @@ internal static class DefenseCoordinator
                 }
                 else if (missile.targetID.IsValid) interceptors.Add(missile);
             }
-            else if (unit is not Aircraft) Sites.Add(unit);
+            else if (unit is not Aircraft && (unit is not Ship || TbmDefensePlugin.IncludeShips)) Sites.Add(unit);
         }
         if (Threats.Count == 0)
         {
@@ -167,21 +204,28 @@ internal static class DefenseCoordinator
         return false;
     }
 
-    private static void Decide(Missile threat, float now, int budget)
+    private static void Decide(Missile threat, float now, float loss)
     {
         uint id = threat.persistentID.Id;
         threat.targetID.TryGetUnit(out var victim);
         GlobalPosition impact = ImpactPoint(threat, victim);
         var position = threat.GlobalPosition();
+        DefenseValuation.TryGetPrice(threat, out var price);
+        int budget = DefensePolicy.DesiredInterceptors(
+            TbmDefensePlugin.InterceptorsPerThreat, TbmDefensePlugin.MaxInterceptorsPerThreat,
+            loss, price.Nuclear, TbmDefensePlugin.HighValueLoss);
 
         candidates.Clear();
         foreach (var site in Sites)
         {
             if (site.NetworkHQ == null || threat.NetworkHQ == null || site.NetworkHQ.faction == threat.NetworkHQ.faction) continue;
             float threatDistance = FastMath.Distance(site.GlobalPosition(), position);
-            if (!CanEngage(site, threat, threatDistance)) continue;
             float impactDistance = FastMath.Distance(site.GlobalPosition(), impact);
-            candidates.Add(new SiteCandidate(Battery(site.persistentID.Id), impactDistance, threatDistance));
+            uint battery = Battery(site.persistentID.Id);
+            assignments.TryGetValue(battery, out int assigned);
+            if (!DefensePolicy.WithinSiteCapacity(assigned, TbmDefensePlugin.MaxAssignmentsPerSite)) continue;
+            if (!CanEngage(site, threat, threatDistance, impactDistance)) continue;
+            candidates.Add(new SiteCandidate(battery, impactDistance, threatDistance));
         }
         DefenseAssignment.RankBatteries(candidates, rankedBatteries);
 
@@ -192,15 +236,17 @@ internal static class DefenseCoordinator
         if (stalled.HasValue)
             DefenseLog.Info?.Invoke($"stall tbm {Label(threat)}: {SiteLabel(stalled.Value)} no launch after {EngagementPlan.StallSeconds:F0}s");
         if (previous != plan.Assigned || spent != plan.Spent)
-            LogAssignment(threat, plan, budget, victim);
+            LogAssignment(threat, plan, budget, victim, loss, price.Nuclear);
         if (plan.Assigned is uint chosen)
         {
+            assignments.TryGetValue(chosen, out int assigned);
+            assignments[chosen] = assigned + 1;
             if (!eligibleBySite.TryGetValue(chosen, out var list)) eligibleBySite[chosen] = list = new List<uint>();
             list.Add(id);
         }
     }
 
-    private static bool CanEngage(Unit site, Missile threat, float distance)
+    private static bool CanEngage(Unit site, Missile threat, float distance, float impactDistance)
     {
         var tracks = site.NetworkHQ.trackingDatabase;
         if (tracks == null || !tracks.TryGetValue(threat.persistentID, out var track) || track == null ||
@@ -210,7 +256,12 @@ internal static class DefenseCoordinator
             var info = station?.WeaponInfo;
             if (!DefenseCatalogue.IsTbmLauncher(info, launcherMinRange)) continue;
             if (station.Ammo <= 0 || station.Reloading || station.Turrets == null || station.Turrets.Count == 0) continue;
-            if (distance >= info.targetRequirements.maxRange) continue;
+            // Never fire below the configured ammunition reserve.
+            if (!DefensePolicy.HasAmmoReserve(station.Ammo, station.FullAmmo, TbmDefensePlugin.ReserveAmmoFraction)) continue;
+            float range = info.targetRequirements.maxRange;
+            if (distance >= range) continue;
+            // Must still have margin while the TBM is above the defended asset.
+            if (!DefensePolicy.WithinImpactRange(impactDistance, range)) continue;
             if (DefenseInjection.ScoreWithoutHold(station, site, track, out _) > 0f) return true;
         }
         return false;
@@ -229,21 +280,22 @@ internal static class DefenseCoordinator
         return new GlobalPosition(position.x + velocity.x * fall, 0f, position.z + velocity.z * fall);
     }
 
-    private static void LogAssignment(Missile threat, EngagementPlan plan, int budget, Unit victim)
+    private static void LogAssignment(Missile threat, EngagementPlan plan, int budget, Unit victim, float loss, bool nuclear)
     {
         if (DefenseLog.Info == null) return;
         var prefix = TbmDefensePlugin.DefenseActive ? "" : "(dry-run) ";
         int committed = plan.Committed;
         if (plan.Assigned is not uint chosen)
         {
-            DefenseLog.Info?.Invoke($"{prefix}assign tbm {Label(threat)}: {(plan.Spent ? "budget spent" : "no assignment")} ({committed}/{budget} interceptors committed)");
+            DefenseLog.Info?.Invoke($"{prefix}assign tbm {Label(threat)}: {(plan.Spent ? "budget spent" : "no assignment")} " +
+                $"(committed={committed}/{budget}, loss={loss:F0}, nuclear={nuclear})");
             return;
         }
         int rank = plan.Ranked.IndexOf(chosen);
-        float impactDistance = candidates[rank].ImpactDistance;
+        float impactDistance = rank >= 0 && rank < candidates.Count ? candidates[rank].ImpactDistance : 0f;
         DefenseLog.Info?.Invoke($"{prefix}assign tbm {Label(threat)}: {SiteLabel(chosen)} " +
             $"rank={rank} impactDist={impactDistance:F0} target={(victim == null ? "none" : Label(victim))} " +
-            $"committed={committed}/{budget}");
+            $"committed={committed}/{budget} loss={loss:F0} nuclear={nuclear}");
     }
 
     internal static string Label(Unit unit) =>

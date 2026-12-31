@@ -145,8 +145,49 @@ assessments before `missileAttacks` counts the launch). The ordered response rem
 that race by holding every site but one, and the `shotsRequired` cap stops a single
 battery's salvo from spending both slots.
 
-**Threat valuation and policy (pending).** Server-side `TbmDefenseCoordinator`
-ticking at 0.25–0.5 s (not per frame).
+**Threat valuation and policy (implemented).** `DefenseValuation` prices each TBM at
+launch from `BallisticMissileGuidance.Initialize`'s fixed aim point (`knownPos`),
+using the game's own blast model (`BlastModel`), one `BattlefieldGrid` area query and
+one `Physics.Linecast` per critical part on `PhysicsLayers.StaticsMask`. Each unit
+counts once at the lethality of its most exposed critical part, weighted by its value
+(`definition.value` or `typeIdentity.strategic`, doubled for a building attached to an
+airbase). Prices live in a server-side dictionary keyed by persistent id; a threat is
+re-priced only when its impact point moves more than 200 m, and at most 512 units are
+examined per launch (logged when the cap bites). A threat that launched without a price
+is priced by the coordinator on its next pass, so a missed hook degrades to a late
+price rather than no valuation.
+
+- `DefensePolicy` (pure, tested): `DesiredInterceptors` (2, or 3 at or above
+  `HighValueLoss` or for a nuclear warhead, never above the cap), `ShouldDefend`
+  (`MinExpectedLoss` floor), `HasAmmoReserve` (`ReserveAmmoFraction` of `FullAmmo`),
+  `WithinSiteCapacity` (`MaxAssignmentsPerSite`), `WithinImpactRange`
+  (`0.7 * maxRange`) and `RankThreats` (descending expected loss, ties by id).
+- The coordinator defends threats in descending expected-loss order, so limited
+  ammunition and per-site capacity go at the warhead that costs most. A threat below
+  the floor releases its plan, so vanilla single shot applies again; the same gate
+  disables `CalcAttacksNeeded` and `TargetHasInboundMissiles` for it.
+- A station below its ammunition reserve or outside `0.7 * maxRange` of the impact
+  point is not a candidate. A shared battery at `MaxAssignmentsPerSite` outstanding
+  assignments is skipped for lower-priority threats.
+- `Missile.InterceptPriority` prefix feeds the expected loss into the value veto
+  instead of the aimed-at unit's own value, so intercepting a cheap TBM bound for an
+  expensive asset is no longer scored as cost-ineffective. It weighs
+  `max(expected loss, aimed-at value)` (`DefensePolicy.EffectiveVetoValue`), so the
+  override is never stricter than vanilla: a zero price on empty ground or an off-target
+  aim point cannot zero every launcher. The diagnosis probes the vanilla veto so
+  `why=value-veto` still means the game refused it.
+- The launch aim point is led to the predicted intercept point
+  (`DefensePolicy.LeadAimPoint`, the guidance's own velocity clamp and `FallTime`), a
+  zero price is re-tried at most once a second as the target moves, and critical parts
+  fall back to `Ship.criticalParts` for a ship and to all parts when no part is flagged,
+  so a moving or un-flagged asset is priced instead of reading zero.
+- `MinExpectedLoss` suppression is logged once per threat as `suppress tbm ...: loss=...
+  < MinExpectedLoss=...`. BepInEx hides `Info` when its own config sets
+  `Logging.Disk.LogLevels` without `Info`; keep `Message, Info` there to see the
+  catalogue, diagnosis, prices and assignments.
+- `ValuationSource` selects `LaunchValue` (default, deterministic and cheap) or
+  `DefendersPicture` (projects the impact point from the defender's own track of the
+  missile). Use `DefendersPicture` in PvP; co-op and single-player are indifferent.
 
 **Launcher catalogue.** Sites = units (R9 trailers, Boltstrikes, optionally ships)
 owning a TBM-capable `WeaponStation`. Per site: `PersistentID`, position, station
@@ -250,9 +291,8 @@ nearby friendly asset. Otherwise no ship patch is added.
 `[Defense]` keys: `Enabled`, `InterceptorsPerThreat`, `MaxInterceptorsPerThreat`,
 `HighValueLoss`, `MinExpectedLoss`, `ValuationSource`, `MaxAssignmentsPerSite`,
 `ReserveAmmoFraction`, `LauncherMinRange`, `IncludeShips`, `DryRun`.
-`[Logging] Verbosity`. `Enabled`, `DryRun`, `LauncherMinRange`,
-`InterceptorsPerThreat` and `MaxInterceptorsPerThreat` already exist; the rest
-arrive with the coordinator.
+`[Logging] Verbosity`. All of these keys exist; `HighValueLoss` and `MinExpectedLoss`
+defaults are tuned from the `loss=` values logged at launch.
 
 `tools/DefenseTests` covers `DefensePolicy` on plain structs: budget selection,
 site-disjointness, stickiness, reserve, escalation to 3 above `HighValueLoss`,
@@ -292,11 +332,11 @@ vanilla. `BlastModel` is already covered there.
 | 0 — Scaffold and measure | implemented, including `BlastModel` and the warhead dump |
 | 1 — Diagnosis | implemented, read-only once-per-second server pass |
 | 2 — Per-weapon redundancy | implemented, gated on `DryRun = false` |
-| 3 — Cross-site coordinator | ordered response implemented; valuation and expected-loss policy pending |
+| 3 — Cross-site coordinator | implemented: ordered response, launch-time valuation, expected-loss policy |
 | 4 — Ships | pending |
 | 5 — Config, tests, docs | pending |
 
-Phase 3 pulls forward only the pure parts: `BlastModel` is written and tested now
-because the Phase 0 catalogue needs it to print the lethal and fragment radii, and
-because the formula is the one thing worth reviewing before any patch exists. The
-launch-time pricing, the coordinator and the policy remain in Phase 3.
+`BlastModel` was written first because the Phase 0 catalogue needs it to print the
+lethal and fragment radii; Phase 3 now uses it for the launch-time price, and the
+coordinator and `DefensePolicy` consume that expected loss. Phase 4 (ships) and
+Phase 5 (config, tests, docs audit) remain.

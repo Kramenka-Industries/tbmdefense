@@ -94,6 +94,19 @@ internal sealed class EngagementPlan
 
     internal bool Holds(uint site) => Spent || (Assigned.HasValue && Assigned != site);
 
+    /// <summary>Drops every designation so vanilla targeting applies to this threat again.</summary>
+    internal void Release()
+    {
+        Assigned = null;
+        Spent = false;
+        Committed = 0;
+        previousCount = 0;
+        used.Clear();
+        stalled.Clear();
+        retryAt.Clear();
+        Ranked.Clear();
+    }
+
     internal void BeginPass()
     {
         used.Clear();

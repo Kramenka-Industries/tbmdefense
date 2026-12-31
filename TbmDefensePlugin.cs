@@ -24,6 +24,12 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
     private ConfigEntry<float> launcherMinRange;
     private ConfigEntry<int> interceptorsPerThreat;
     private ConfigEntry<int> maxInterceptorsPerThreat;
+    private ConfigEntry<float> highValueLoss;
+    private ConfigEntry<float> minExpectedLoss;
+    private ConfigEntry<DefenseValuationSource> valuationSource;
+    private ConfigEntry<int> maxAssignmentsPerSite;
+    private ConfigEntry<float> reserveAmmoFraction;
+    private ConfigEntry<bool> includeShips;
     private bool catalogued;
     private bool running;
     private float lastLevelTime;
@@ -34,6 +40,12 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
     private static int interceptorBudget = 2;
     private static int maxInterceptorBudget = 3;
     private static float launcherRange = 15000f;
+    private static float highValueLossThreshold = 500f;
+    private static float minExpectedLossFloor = 20f;
+    private static DefenseValuationSource valuation = DefenseValuationSource.LaunchValue;
+    private static int assignmentCap = 2;
+    private static float reserveAmmo = 0.25f;
+    private static bool shipsIncluded = true;
 
     /// <summary>Returns whether the redundancy patches should act; server-only and never while DryRun is set.</summary>
     internal static bool DefenseActive => defenseArmed && ServerActive();
@@ -46,6 +58,24 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
 
     /// <summary>Returns the configured minimum range for a station to count as a TBM launcher.</summary>
     internal static float LauncherMinRange => launcherRange;
+
+    /// <summary>Returns the expected loss at or above which a threat gets one more interceptor.</summary>
+    internal static float HighValueLoss => highValueLossThreshold;
+
+    /// <summary>Returns the expected loss below which a TBM is left to vanilla.</summary>
+    internal static float MinExpectedLoss => minExpectedLossFloor;
+
+    /// <summary>Returns where the launch-time impact point is taken from.</summary>
+    internal static DefenseValuationSource ValuationSource => valuation;
+
+    /// <summary>Returns the most outstanding assignments one site may hold.</summary>
+    internal static int MaxAssignmentsPerSite => assignmentCap;
+
+    /// <summary>Returns the fraction of full ammunition a station never fires below.</summary>
+    internal static float ReserveAmmoFraction => reserveAmmo;
+
+    /// <summary>Returns whether ships count as launcher sites.</summary>
+    internal static bool IncludeShips => shipsIncluded;
 
     /// <summary>Returns whether this process is running the authoritative server simulation.</summary>
     internal static bool ServerActive()
@@ -79,12 +109,31 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
             "Interceptors wanted per incoming TBM. Raised to CalcAttacksNeeded so several sites may engage one TBM.");
         maxInterceptorsPerThreat = Config.Bind("Defense", "MaxInterceptorsPerThreat", 3,
             "Upper bound for InterceptorsPerThreat, so a misconfigured budget cannot drain a battery.");
+        highValueLoss = Config.Bind("Defense", "HighValueLoss", 500f,
+            "Expected loss at the impact point at or above which a TBM gets one more interceptor.");
+        minExpectedLoss = Config.Bind("Defense", "MinExpectedLoss", 20f,
+            "Expected loss below which a TBM is left to vanilla single-shot behaviour; empty ground costs nothing.");
+        valuationSource = Config.Bind("Defense", "ValuationSource", DefenseValuationSource.LaunchValue,
+            "LaunchValue (default) prices the attacker's launch aim point; DefendersPicture prices the " +
+            "impact point projected from the defender's own track of the missile. Use DefendersPicture in PvP.");
+        maxAssignmentsPerSite = Config.Bind("Defense", "MaxAssignmentsPerSite", 2,
+            "Most outstanding TBM assignments one launcher site may hold at once.");
+        reserveAmmoFraction = Config.Bind("Defense", "ReserveAmmoFraction", 0.25f,
+            "Fraction of FullAmmo a station never fires below.");
+        includeShips = Config.Bind("Defense", "IncludeShips", true,
+            "Let ships carrying a TBM launcher (for example the NL-98 frigate) take part.");
         verbosity.SettingChanged += ConfigureLogging;
         defenseEnabled.SettingChanged += OnDefenseSettingChanged;
         launcherMinRange.SettingChanged += OnDefenseSettingChanged;
         dryRun.SettingChanged += OnDefenseSettingChanged;
         interceptorsPerThreat.SettingChanged += OnDefenseSettingChanged;
         maxInterceptorsPerThreat.SettingChanged += OnDefenseSettingChanged;
+        highValueLoss.SettingChanged += OnDefenseSettingChanged;
+        minExpectedLoss.SettingChanged += OnDefenseSettingChanged;
+        valuationSource.SettingChanged += OnDefenseSettingChanged;
+        maxAssignmentsPerSite.SettingChanged += OnDefenseSettingChanged;
+        reserveAmmoFraction.SettingChanged += OnDefenseSettingChanged;
+        includeShips.SettingChanged += OnDefenseSettingChanged;
         RefreshSettings();
         ConfigureLogging(this, EventArgs.Empty);
     }
@@ -97,6 +146,12 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         interceptorBudget = DefensePolicy.TbmBudget(instance.interceptorsPerThreat.Value, instance.maxInterceptorsPerThreat.Value);
         maxInterceptorBudget = Math.Max(instance.maxInterceptorsPerThreat.Value, 1);
         launcherRange = instance.launcherMinRange.Value;
+        highValueLossThreshold = instance.highValueLoss.Value;
+        minExpectedLossFloor = instance.minExpectedLoss.Value;
+        valuation = instance.valuationSource.Value;
+        assignmentCap = instance.maxAssignmentsPerSite.Value;
+        reserveAmmo = instance.reserveAmmoFraction.Value;
+        shipsIncluded = instance.includeShips.Value;
     }
 
     /// <summary>Logs setting changes and refreshes the cached redundancy values.</summary>
@@ -105,7 +160,9 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         RefreshSettings();
         instance.ResetSimulation();
         DefenseLog.Info?.Invoke($"Defense settings: Enabled={instance.defenseEnabled.Value}, DryRun={instance.dryRun.Value}, " +
-            $"interceptors={interceptorBudget}/{maxInterceptorBudget}, LauncherMinRange={instance.launcherMinRange.Value:F0}m");
+            $"interceptors={interceptorBudget}/{maxInterceptorBudget}, highValue={highValueLossThreshold:F0}, " +
+            $"minLoss={minExpectedLossFloor:F0}, source={valuation}, maxPerSite={assignmentCap}, " +
+            $"reserve={reserveAmmo:F2}, ships={shipsIncluded}, LauncherMinRange={instance.launcherMinRange.Value:F0}m");
     }
 
     /// <summary>Applies the verbosity threshold selected in the configuration manager.</summary>
@@ -148,6 +205,10 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
             typeof(DefenseInjection), prefix: nameof(DefenseInjection.BeforeChooseTarget), postfix: null);
         PatchOptional("FireControlTarget..ctor", HookTargets.FireControlTargetCtor(),
             typeof(DefenseInjection), prefix: null, postfix: nameof(DefenseInjection.AfterFireControlTarget));
+        PatchOptional("BallisticMissileGuidance.Initialize", HookTargets.BallisticMissileInitialize(),
+            typeof(DefenseValuationHook), prefix: null, postfix: nameof(DefenseValuationHook.AfterInitialize));
+        PatchOptional("Missile.InterceptPriority", HookTargets.InterceptPriority(),
+            typeof(DefenseValuationHook), prefix: nameof(DefenseValuationHook.BeforeInterceptPriority), postfix: null);
     }
 
     /// <summary>Installs one optional patch; a missing target or failure degrades to vanilla with a warning.</summary>
@@ -191,6 +252,7 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         running = false;
         nextPass = 0f;
         DefenseCoordinator.Reset();
+        DefenseValuation.Reset();
         TbmDiagnostics.Reset();
     }
 
@@ -236,6 +298,12 @@ public sealed class TbmDefensePlugin : BaseUnityPlugin
         if (dryRun != null) dryRun.SettingChanged -= OnDefenseSettingChanged;
         if (interceptorsPerThreat != null) interceptorsPerThreat.SettingChanged -= OnDefenseSettingChanged;
         if (maxInterceptorsPerThreat != null) maxInterceptorsPerThreat.SettingChanged -= OnDefenseSettingChanged;
+        if (highValueLoss != null) highValueLoss.SettingChanged -= OnDefenseSettingChanged;
+        if (minExpectedLoss != null) minExpectedLoss.SettingChanged -= OnDefenseSettingChanged;
+        if (valuationSource != null) valuationSource.SettingChanged -= OnDefenseSettingChanged;
+        if (maxAssignmentsPerSite != null) maxAssignmentsPerSite.SettingChanged -= OnDefenseSettingChanged;
+        if (reserveAmmoFraction != null) reserveAmmoFraction.SettingChanged -= OnDefenseSettingChanged;
+        if (includeShips != null) includeShips.SettingChanged -= OnDefenseSettingChanged;
         defenseArmed = false;
         ResetSimulation();
         harmony?.UnpatchSelf();

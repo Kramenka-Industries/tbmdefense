@@ -11,9 +11,10 @@ phased plan are in [docs/implementation-plan.md](docs/implementation-plan.md).
 
 ## Current state
 
-Phases 0–2 and the ordered response in Phase 3 are implemented. With the default `DryRun = true` the plugin
-changes no gameplay and only reports what the game contains and why vanilla target
-scoring refuses an incoming TBM; set `DryRun = false` to enable redundancy and ordered assignments.
+Phases 0–3 are implemented. With the default `DryRun = true` the plugin changes no
+gameplay and only reports what the game contains, why vanilla target scoring refuses an
+incoming TBM, and the launch-time expected loss; set `DryRun = false` to enable
+redundancy, expected-loss policy and ordered assignments.
 
 - the defensive weapon catalogue (interceptors, ranges, `pK`, cost, warhead type) and
   the units whose prefabs carry each weapon, logged at `Info` when the encyclopedia
@@ -34,22 +35,37 @@ scoring refuses an incoming TBM; set `DryRun = false` to enable redundancy and o
   that TBM while it still has redundancy budget. That lifts the single-shot veto in
   `CombatAI.AnalyzeTarget`, `FireControl.HQTargetAssessment` and the salvo planner,
   so air defences double-tap instead of counting the first interceptor as enough;
-- with `DryRun = false` on the server, the Phase 3 ordered response assigns each TBM
-  to the nearest ready launcher with a fresh track and a positive game score.
-  After a launch, another available site gets priority. A lone launcher can fire again.
-  Launchers sharing a radar controller or salvo planner count as one site. The nearest
-  ready launcher determines its rank and the game selects the firing turret.
-  A site that fails to launch for five simulation seconds sits out at least five more.
-  Untried sites get priority over retries, then the oldest timeout goes first.
-  Without a candidate, the coordinator leaves scoring alone. A spent budget holds
-  all qualifying sites. Look for `assign tbm`, `rank=<n>*` and `why=coordinator`.
-  Dry runs use the game's unmodified scores, so predictions can differ from live play.
+- with `DryRun = false` on the server, the Phase 3 coordinator prices each TBM once at
+  launch from its warhead yield (`loss=`, `nuclear=`), defends the highest expected loss
+  first, and assigns each TBM to the nearest ready launcher with a fresh track and a
+  positive game score. After a launch, another available site gets priority. A lone
+  launcher can fire again. Launchers sharing a radar controller or salvo planner count
+  as one site. The nearest ready launcher determines its rank and the game selects the
+  firing turret. A site that fails to launch for five simulation seconds sits out at
+  least five more. Untried sites get priority over retries, then the oldest timeout
+  goes first. Without a candidate, the coordinator leaves scoring alone. A spent budget
+  holds all qualifying sites. Look for `price tbm`, `assign tbm`, `rank=<n>*` and
+  `why=coordinator`. Dry runs use the game's unmodified scores, so predictions can
+  differ from live play.
+- expected-loss policy: a threat at or above `HighValueLoss` or with a nuclear warhead
+  gets one more interceptor up to the cap; a threat below `MinExpectedLoss` (empty
+  ground) keeps vanilla single-shot behaviour and logs `suppress tbm`; a station never
+  fires below `ReserveAmmoFraction` of `FullAmmo`; a site holds at most
+  `MaxAssignmentsPerSite` assignments and must be within `0.7 * maxRange` of the impact
+  point. `Missile.InterceptPriority`'s value veto weighs `max(expected loss, aimed-at
+  value)`, so the expected loss can only make the veto more permissive than vanilla: a
+  zero price never stops every launcher. A zero price is re-tried at most once a second
+  as the target moves, and the launch aim point is led to the predicted intercept point.
+  `IncludeShips` gates whether ships count as launcher sites.
 
 The coordinator scans units every 0.25 simulation seconds. Diagnostics reuse that
 scan once per simulation second. Changing a defence setting clears old assignments.
 
-`BlastModel` estimates blast damage for diagnostics and tests. Expected loss does
-not yet influence targeting. See *Threat valuation* in the implementation plan.
+`BlastModel` prices the expected loss at the impact point from the warhead yield
+(one `BattlefieldGrid` query, one linecast per critical part, priced once per launch
+and re-priced only when the impact moves more than 200 m). That expected loss drives
+the per-threat budget, the value floor and the order threats are defended in. See
+*Threat valuation* in the implementation plan.
 
 ## Build and install
 
@@ -78,7 +94,12 @@ Set `NUCLEAR_OPTION_GAME` to override the detected game directory.
 - Under `[Defense]`, `Enabled` (default `true`) runs the mod on the server and
   `DryRun` (default `true`) leaves all targeting vanilla. `InterceptorsPerThreat`
   (default `2`) and `MaxInterceptorsPerThreat` (default `3`) set the redundancy budget
-  applied when `DryRun = false`. `LauncherMinRange` (default `15000` m) drops stations
-  shorter-ranged than a re-entering TBM needs: measured, it keeps the R9 and NL-98
-  (50 km) and the RAM-45 carried by the Boltstrike (15 km), and excludes IR and other
-  short-range SAMs.
+  applied when `DryRun = false`; `HighValueLoss` (default `500`) is the expected loss
+  at or above which a threat gets one more interceptor, and `MinExpectedLoss`
+  (default `20`) leaves cheaper threats to vanilla. `ValuationSource` selects
+  `LaunchValue` (default) or `DefendersPicture` (use in PvP). `MaxAssignmentsPerSite`
+  (default `2`) and `ReserveAmmoFraction` (default `0.25`) bound how a site is used,
+  and `IncludeShips` (default `true`) lets ship launchers such as the NL-98 take part.
+  `LauncherMinRange` (default `15000` m) drops stations shorter-ranged than a
+  re-entering TBM needs: measured, it keeps the R9 and NL-98 (50 km) and the RAM-45
+  carried by the Boltstrike (15 km), and excludes IR and other short-range SAMs.

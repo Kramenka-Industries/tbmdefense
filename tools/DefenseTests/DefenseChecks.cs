@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using TbmDefense;
+using UnityEngine;
 
 internal static class DefenseChecks
 {
@@ -86,13 +87,92 @@ internal static class DefenseChecks
         Binding(HookTargets.AnalyzeTarget(), typeof(DefenseInjection), nameof(DefenseInjection.AfterAnalyzeTarget));
         Binding(HookTargets.ChooseTarget(), typeof(DefenseInjection), nameof(DefenseInjection.BeforeChooseTarget));
         Binding(HookTargets.FireControlTargetCtor(), typeof(DefenseInjection), nameof(DefenseInjection.AfterFireControlTarget));
+        Binding(HookTargets.BallisticMissileInitialize(), typeof(DefenseValuationHook), nameof(DefenseValuationHook.AfterInitialize));
+        Binding(HookTargets.InterceptPriority(), typeof(DefenseValuationHook), nameof(DefenseValuationHook.BeforeInterceptPriority));
         check(HookTargets.TurretController.FieldType == typeof(FireControl), "turret controller type");
+        check(HookTargets.KnownPos.FieldType == typeof(GlobalPosition), "launch aim point type");
+        check(HookTargets.SeekerMissile.FieldType == typeof(Missile), "seeker missile type");
+        check(HookTargets.PartCritical.FieldType == typeof(bool), "critical part flag type");
+        check(HookTargets.GuidanceMaxTargetSpeed.FieldType == typeof(float), "guidance lead clamp type");
         check(HookTargets.RegisteredTurrets.FieldType == typeof(List<Turret>), "registered turret list type");
         check(HookTargets.ShotsRequired.FieldType == typeof(float), "salvo count is a float");
         check(HookTargets.SubscribedWeaponStations.FieldType == typeof(List<WeaponStation>), "station list type");
         check(HookTargets.CurrentMissiles.FieldType == typeof(List<Missile>), "missile list type");
         check(HookTargets.PotentialTargets.FieldType == typeof(List<Unit>), "potential target type");
         check(HookTargets.AttachedUnit.FieldType == typeof(Unit), "controller owner type");
+    }
+
+    internal static void CheckValuationPolicy(Action<bool, string> check)
+    {
+        // Budget escalates for high-value and nuclear threats and never drops below the base.
+        check(DefensePolicy.DesiredInterceptors(2, 3, 50f, false, 500f) == 2, "an ordinary threat gets the base budget");
+        check(DefensePolicy.DesiredInterceptors(2, 3, 500f, false, 500f) == 3, "a high-value loss escalates to three");
+        check(DefensePolicy.DesiredInterceptors(2, 3, 0f, true, 500f) == 3, "a nuclear warhead gets three even on a cheap target");
+        check(DefensePolicy.DesiredInterceptors(2, 2, 900f, true, 500f) == 2, "escalation never exceeds the cap");
+        check(DefensePolicy.DesiredInterceptors(1, 3, 900f, false, 500f) == 2, "escalation adds one to the configured base");
+
+        // Empty ground is left to vanilla; losses at the floor are defended.
+        check(DefensePolicy.ShouldDefend(25f, 20f), "loss above the floor is defended");
+        check(!DefensePolicy.ShouldDefend(19f, 20f), "loss below the floor is left to vanilla");
+        check(!DefensePolicy.ShouldDefend(0f, 20f), "empty ground is worth nothing");
+
+        // A station never fires below its reserve of full ammunition.
+        check(DefensePolicy.HasAmmoReserve(100, 160, 0.25f), "60 rounds above a 40 reserve may fire");
+        check(!DefensePolicy.HasAmmoReserve(40, 160, 0.25f), "a full reserve is not fired");
+        check(!DefensePolicy.HasAmmoReserve(10, 160, 0.25f), "below the reserve is not fired");
+        check(!DefensePolicy.HasAmmoReserve(0, 0, 0f), "an empty station is not fired");
+        check(DefensePolicy.HasAmmoReserve(1, 1, 0f), "a zero reserve allows the last round");
+
+        // A site takes a limited number of outstanding assignments and must have range margin.
+        check(DefensePolicy.WithinSiteCapacity(1, 2), "one assignment is under the cap");
+        check(!DefensePolicy.WithinSiteCapacity(2, 2), "two assignments fill the cap");
+        check(DefensePolicy.WithinSiteCapacity(0, 0), "a zero cap still allows one");
+        check(DefensePolicy.WithinImpactRange(30000f, 50000f), "a site 30 km from the asset covers a 50 km launcher");
+        check(!DefensePolicy.WithinImpactRange(36000f, 50000f), "a site beyond 0.7 maxRange has no margin");
+        check(DefensePolicy.WithinImpactRange(10500f, 15000f), "a RAM-45 at 10.5 km has margin");
+
+        // Threats are defended in descending expected loss, ties broken by id for a stable order.
+        var ordered = new List<ThreatCandidate>
+        {
+            new(1, 40f), new(2, 900f), new(3, 200f), new(4, 900f)
+        };
+        DefensePolicy.RankThreats(ordered);
+        check(ordered[0].Id == 2 && ordered[1].Id == 4, "highest expected loss is defended first, ties by id");
+        check(ordered[2].Loss == 200f && ordered[3].Loss == 40f, "lower losses follow");
+
+        // The per-threat budget feeds CalcAttacksNeeded and never lowers a vanilla requirement.
+        check(DefensePolicy.AttacksNeededForThreat(0.03f, 2, 3, 900f, false, 500f) == 3f, "a high-value threat raises the requirement to three");
+        check(DefensePolicy.AttacksNeededForThreat(0.03f, 2, 3, 10f, false, 500f) == 2f, "an ordinary threat raises the requirement to two");
+        check(DefensePolicy.AttacksNeededForThreat(5f, 2, 3, 10f, false, 500f) == 5f, "a higher vanilla requirement is never lowered");
+
+        // The veto never gets stricter than vanilla: a zero expected loss falls back to the
+        // aimed-at unit's own value, so a launcher is never blocked by an empty-ground price.
+        check(DefensePolicy.EffectiveVetoValue(0f, 2500f) == 2500f, "a zero loss keeps the aimed-at value");
+        check(DefensePolicy.EffectiveVetoValue(900f, 8.35f) == 900f, "a priced loss above the asset value wins");
+        check(DefensePolicy.EffectiveVetoValue(10f, 2500f) == 2500f, "a cheap loss never undercuts the asset value");
+        check(DefensePolicy.EffectiveVetoValue(0f, 0f) == 0f, "unpriced empty ground stays zero");
+        check(DefensePolicy.EffectiveVetoValue(-5f, 60f) == 60f, "negative loss falls back to the asset value");
+
+        // The launch aim point is led to the target's predicted intercept point, clamped like the game.
+        var aim = new GlobalPosition(0f, 1000f, 0f);
+        var led = DefensePolicy.LeadAimPoint(aim, new Vector3(10f, 0f, 0f), 20f, 20f);
+        check(Math.Abs(led.x - 200f) < 0.01f && Math.Abs(led.z) < 0.01f && Math.Abs(led.y - 1000f) < 0.01f,
+            "a moving target leads the aim point by velocity times fall time");
+        var clamped = DefensePolicy.LeadAimPoint(aim, new Vector3(100f, 0f, 0f), 20f, 20f);
+        check(Math.Abs(clamped.x - 400f) < 0.01f, "the target velocity is clamped like the guidance does");
+        var noFall = DefensePolicy.LeadAimPoint(aim, new Vector3(10f, 0f, 0f), 20f, -1f);
+        check(noFall.Equals(aim), "an invalid fall time leaves the aim point unchanged");
+        var zeroFall = DefensePolicy.LeadAimPoint(aim, new Vector3(10f, 0f, 0f), 20f, 0f);
+        check(zeroFall.Equals(aim), "a zero fall time leaves the aim point unchanged");
+
+        // A released plan no longer holds any site, so vanilla targeting applies again.
+        var plan = new EngagementPlan();
+        var pair = new List<SiteCandidate> { new(10, 1, 1), new(20, 2, 2) };
+        plan.Decide(pair, 0, 2);
+        check(plan.Holds(20), "the plan holds the sites it did not pick");
+        plan.Release();
+        check(!plan.Holds(10) && !plan.Holds(20) && !plan.Spent, "release drops every hold");
+        check(plan.Decide(pair, 1, 3) == null && plan.Assigned == 10, "a released plan decides fresh");
     }
 
     internal static void CheckLogging(Action<bool, string> check)

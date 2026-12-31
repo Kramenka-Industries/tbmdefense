@@ -23,7 +23,7 @@ internal static class TbmDiagnostics
     private static List<Missile> Threats => DefenseCoordinator.Threats;
     // Last emitted state per (threat, site, station) and per threat, so steady state logs nothing.
     private static readonly Dictionary<(uint Threat, uint Site, byte Station), GateSignature> siteStates = new();
-    private static readonly Dictionary<uint, (uint Target, double Yield)> threatStates = new();
+    private static readonly Dictionary<uint, (uint Target, double Yield, double Loss)> threatStates = new();
     private static readonly HashSet<uint> activeThreats = new();
     private static readonly HashSet<uint> activeSites = new();
     private static readonly List<uint> staleThreats = new();
@@ -137,16 +137,17 @@ internal static class TbmDiagnostics
         uint threatId = threat.persistentID.Id;
         threat.targetID.TryGetUnit(out var victim);
         float yield = threat.GetYield();
+        DefenseValuation.TryGetPrice(threat, out var price);
         // The header state ignores position and speed, which change every tick.
-        var header = (victim == null ? 0u : victim.persistentID.Id, Math.Round(yield));
+        var header = (victim == null ? 0u : victim.persistentID.Id, Math.Round(yield), Math.Round((double)price.Loss));
         if (!threatStates.TryGetValue(threatId, out var previous) || previous != header)
         {
             if (!TryClaimLine()) return;
             threatStates[threatId] = header;
             var lossTarget = victim == null ? "none" : DefenseCoordinator.Label(victim);
             var distance = victim == null ? -1f : FastMath.Distance(threat.GlobalPosition(), victim.GlobalPosition());
-            DefenseLog.Info?.Invoke($"tbm {DefenseCoordinator.Label(threat)} target={lossTarget} yield={yield:F0} " +
-                $"alt={threat.radarAlt:F0} speed={threat.speed:F0} distance={distance:F0}");
+            DefenseLog.Info?.Invoke($"tbm {DefenseCoordinator.Label(threat)} target={lossTarget} yield={yield:F0} loss={price.Loss:F0} " +
+                $"nuclear={price.Nuclear} alt={threat.radarAlt:F0} speed={threat.speed:F0} distance={distance:F0}");
         }
         if (threat.NetworkHQ == null) return;
         foreach (var site in Sites) ReportSite(site, threat, levelNow);
@@ -238,7 +239,7 @@ internal static class TbmDiagnostics
             selfAimed = missile.targetID == site.persistentID;
             if (!selfAimed)
             {
-                veto = missile.InterceptPriority(site, 5000f, info.costPerRound);
+                veto = DefenseValuationHook.ProbeInterceptPriority(missile, site, 5000f, info.costPerRound);
                 float threatSpeed = (missile.GetWeaponInfo()?.GetMaxSpeed() ?? 0f) * 0.67f;
                 if (threatSpeed > 0f)
                     viability = CombatAI.InterceptViability(trackedUnit, site, station, requirements.maxRange, distance, threatSpeed);

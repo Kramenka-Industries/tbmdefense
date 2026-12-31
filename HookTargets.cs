@@ -24,6 +24,8 @@ internal static class HookTargets
         yield return ("FireControl.TargetHasInboundMissiles", TargetHasInboundMissiles());
         yield return ("FireControl.DistributeTurretTargets", Find(typeof(FireControl), "DistributeTurretTargets", AnyInstance));
         yield return ("FireControlTarget..ctor", FireControlTargetCtor());
+        yield return ("BallisticMissileGuidance.Initialize", BallisticMissileInitialize());
+        yield return ("Missile.InterceptPriority", InterceptPriority());
         yield return ("ShipAI.AssessHQTargets", Find(typeof(ShipAI), "AssessHQTargets", AnyInstance));
         yield return ("Encyclopedia.AfterLoad", Find(typeof(Encyclopedia), "AfterLoad", AnyInstance));
     }
@@ -39,6 +41,10 @@ internal static class HookTargets
         yield return ("FireControl.subscribedWeaponStations", SubscribedWeaponStations);
         yield return ("FireControl.attachedUnit", AttachedUnit);
         yield return ("FireControlTarget.shotsRequired", ShotsRequired);
+        yield return ("BallisticMissileGuidance.knownPos", KnownPos);
+        yield return ("BallisticMissileGuidance.maxTargetSpeed", GuidanceMaxTargetSpeed);
+        yield return ("MissileSeeker.missile", SeekerMissile);
+        yield return ("UnitPart.criticalPart", PartCritical);
     }
 
     /// <summary>Returns Turret.ChooseTarget(bool), the Phase 3 candidate-injection target.</summary>
@@ -54,6 +60,14 @@ internal static class HookTargets
 
     /// <summary>Returns FireControl.TargetHasInboundMissiles(Unit), the Phase 2 prefix target.</summary>
     internal static MethodInfo TargetHasInboundMissiles() => Find(typeof(FireControl), "TargetHasInboundMissiles", AnyInstance, typeof(Unit));
+
+    /// <summary>Returns BallisticMissileGuidance.Initialize, where the aim point is fixed at launch.</summary>
+    internal static MethodInfo BallisticMissileInitialize() =>
+        Find(typeof(BallisticMissileGuidance), "Initialize", AnyInstance, typeof(Unit), typeof(GlobalPosition));
+
+    /// <summary>Returns Missile.InterceptPriority, whose value veto the valuation feeds.</summary>
+    internal static MethodInfo InterceptPriority() =>
+        Find(typeof(Missile), "InterceptPriority", AnyInstance, typeof(Unit), typeof(float), typeof(float));
 
     internal static readonly FieldInfo TurretController = FindField(typeof(Turret), "fireControl");
     internal static readonly FieldInfo RegisteredTurrets = FindField(typeof(FireControl), "turrets");
@@ -80,6 +94,18 @@ internal static class HookTargets
 
     /// <summary>Returns FireControlTarget.shotsRequired, the shots its salvo plans for the target.</summary>
     internal static readonly FieldInfo ShotsRequired = FireControlTargetType()?.GetField("shotsRequired", AnyInstance);
+
+    /// <summary>Returns BallisticMissileGuidance.knownPos, the launch-time aim point.</summary>
+    internal static readonly FieldInfo KnownPos = FindField(typeof(BallisticMissileGuidance), "knownPos");
+
+    /// <summary>Returns BallisticMissileGuidance.maxTargetSpeed, the lead velocity clamp the game uses.</summary>
+    internal static readonly FieldInfo GuidanceMaxTargetSpeed = FindField(typeof(BallisticMissileGuidance), "maxTargetSpeed");
+
+    /// <summary>Returns MissileSeeker.missile, the seeker's owning missile.</summary>
+    internal static readonly FieldInfo SeekerMissile = FindField(typeof(MissileSeeker), "missile");
+
+    /// <summary>Returns UnitPart.criticalPart, which marks the parts whose loss disables the unit.</summary>
+    internal static readonly FieldInfo PartCritical = FindField(typeof(UnitPart), "criticalPart");
 
     private static Type FireControlTargetType() =>
         typeof(FireControl).GetNestedType("FireControlTarget", AnyInstance);
